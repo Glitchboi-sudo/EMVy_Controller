@@ -108,6 +108,7 @@ class PcapTap:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fh = self.path.open("wb")
         self._fh.write(global_header())
+        self._fh.flush()  # cabecera en disco ya: un pcap sin tráfico sigue siendo válido
         self._builder = PcapBuilder()
         self._lock = threading.Lock()
         self.exchanges = 0
