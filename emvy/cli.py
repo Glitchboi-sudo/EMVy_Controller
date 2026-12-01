@@ -1420,6 +1420,15 @@ def cmd_bombercat(args) -> int:
         print(c("La placa se reinicia y el USB CDC se re-enumera; reconecta el "
                 "lector antes de seguir.", "grey"))
         return 0
+    if args.action == "wifi":
+        on = args.state == "on"
+        out = bombercat.set_wifi(tgt, on)
+        print(c("WIFI:", "bold"), out)
+        if not on:
+            print(c("AP WiFi (módulo NINA/ESP32) apagado — baja la temperatura en "
+                    "uso extendido. Panel web inaccesible hasta 'wifi on' o REBOOT.",
+                    "grey"))
+        return 0
     if args.action == "cardscan":
         print(c("CARDSCAN — acerca la tarjeta contactless a leer (se guarda en la "
                 "RAM del BomberCat)…", "yellow"))
@@ -2693,6 +2702,8 @@ def build_parser() -> argparse.ArgumentParser:
     q = bsub.add_parser("cmd", help="envía un comando de línea crudo")
     q.add_argument("text"); q.set_defaults(func=cmd_bombercat)
     bsub.add_parser("reboot", help="reinicia el MCU del BomberCat (REBOOT)").set_defaults(func=cmd_bombercat)
+    q = bsub.add_parser("wifi", help="enciende/apaga el AP WiFi (térmico: apágalo en uso extendido)")
+    q.add_argument("state", choices=["on", "off"]); q.set_defaults(func=cmd_bombercat)
     bsub.add_parser("cardscan",
                     help="lee una tarjeta EMV por NFC y la guarda en la RAM del BomberCat"
                     ).set_defaults(func=cmd_bombercat)

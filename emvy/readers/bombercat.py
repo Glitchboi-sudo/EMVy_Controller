@@ -902,6 +902,22 @@ def reboot(device) -> str:
             pass
 
 
+def set_wifi(device, on: bool, timeout: float = 3.0) -> str:
+    """Enciende/apaga el AP WiFi del firmware EMVyBomberCat (`WIFI:ON`/`WIFI:OFF`).
+
+    El AP (módulo NINA-W102, basado en ESP32) es la mayor fuente de calor de la
+    placa; apagarlo baja mucho la temperatura en **uso extendido por serie** (la
+    app de EMVy no usa WiFi). Apagarlo deja inaccesible el panel web hasta un
+    `WIFI:ON` o un reinicio (el AP vuelve encendido tras REBOOT). Devuelve la
+    línea de confirmación del firmware (`WIFI:OFF ok` / `WIFI:ON ip=...`)."""
+    ser = _open_serial(_resolve_port(device), BAUD_EMV)
+    try:
+        _writeline(ser, "WIFI:ON" if on else "WIFI:OFF")
+        return _readline(ser, time.monotonic() + timeout) or ("WIFI:ON" if on else "WIFI:OFF")
+    finally:
+        ser.close()
+
+
 # ---------------------------------------------------------------------------
 # modo relay NFC (firmware oficial @9600)
 # ---------------------------------------------------------------------------

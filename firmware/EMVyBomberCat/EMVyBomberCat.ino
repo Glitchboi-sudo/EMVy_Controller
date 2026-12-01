@@ -105,6 +105,12 @@ static int gEmuMode = 0;   // struct DolItem vive en emv_emu.h
 // `EMUEMV:MSD` y se repone a 0 (qVSDC) en cada STOP/RELEASE/REBOOT.
 static uint8_t gEmuProfile = 0;
 
+// Estado del AP WiFi (módulo NINA-W102, basado en ESP32). Por defecto encendido
+// (setup() lo arranca), pero se puede apagar por serie con WIFI:OFF para bajar
+// la temperatura en uso extendido: la app de EMVy habla por USB-serie, no por
+// WiFi, así que con ella el AP es puro calor. Ver loop() y el handler WIFI:.
+static bool gWifiOn = true;
+
 // ---------------------------------------------------------------------------
 // Parámetros de terminal (México, attended online POS)
 // ---------------------------------------------------------------------------
@@ -2576,6 +2582,33 @@ static void handleSerialCmd(const String &cmd) {
     return;
   }
 
+  // WIFI:OFF / WIFI:ON — apaga/enciende el AP WiFi (módulo NINA, basado en
+  // ESP32). En uso por SERIE (la app de EMVy) el AP no aporta nada y es la
+  // mayor fuente de calor; apagarlo baja mucho la temperatura en uso extendido.
+  // WiFi.end() desenergiza el módulo NINA; WIFI:ON lo re-arranca.
+  if (up == "WIFI:OFF" || up == "WIFI OFF") {
+    if (gWifiOn) { WiFi.end(); gWifiOn = false; }
+    Serial.println("WIFI:OFF ok");
+    return;
+  }
+  if (up == "WIFI:ON" || up == "WIFI ON") {
+    if (!gWifiOn) {
+      if (WiFi.beginAP(AP_SSID, AP_PASS) == WL_AP_LISTENING) {
+        server.begin();
+        gWifiOn = true;
+        IPAddress ip = WiFi.localIP();
+        char b[64];
+        snprintf(b, sizeof(b), "WIFI:ON ip=%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+        Serial.println(b);
+      } else {
+        Serial.println("WIFI:ON fallo");
+      }
+    } else {
+      Serial.println("WIFI:ON ya");
+    }
+    return;
+  }
+
   // Si estamos emulando y llega un comando que necesita el modo lector, detener
   // la emulación primero (deja el chip en modo lector antes de atenderlo).
   if (gEmuActive && (up.startsWith("WAIT") || up.startsWith("APDU:") ||
@@ -2817,18 +2850,31 @@ static void handleSerialCmd(const String &cmd) {
 // Loop
 // ---------------------------------------------------------------------------
 void loop() {
-  WiFiClient client = server.available();
-  if (client) { handleClient(client); client.stop(); }
+  bool busy = false;
+
+  // Servidor web solo si el AP está encendido (WIFI:OFF lo apaga para bajar
+  // la temperatura; no sondear un server detenido).
+  if (gWifiOn) {
+    WiFiClient client = server.available();
+    if (client) { handleClient(client); client.stop(); busy = true; }
+  }
 
   if (Serial.available()) {
     String cmd = Serial.readStringUntil('\n');
     handleSerialCmd(cmd);
+    busy = true;
   }
 
-  // Emulación NDEF observable: se bombea aquí para que sea cancelable (STOP/
-  // REBOOT se leen entre pumps) y no un bloqueo de 30 s.
-  if (gEmuActive) emuPump();
+  // Emulación NDEF/EMV observable: se bombea aquí para que sea cancelable (STOP/
+  // REBOOT se leen entre pumps) y no un bloqueo de 30 s. Marca busy → el reposo
+  // de abajo NUNCA se aplica durante la emulación (qVSDC es sensible al FWT).
+  if (gEmuActive) { emuPump(); busy = true; }
 
   // Parpadeo asíncrono de IDENTIFY (contrato §6.2): no bloquea el plano de control.
-  if (gIdentifyActive) identifyPump();
+  if (gIdentifyActive) { identifyPump(); busy = true; }
+
+  // Reposo térmico: si no había nada que atender, cede 2 ms de CPU. Baja el
+  // duty del RP2040 (de ~100% a casi nada en reposo) sin afectar la latencia
+  // percibida ni la emulación (que arriba marca busy y jamás llega aquí).
+  if (!busy) delay(2);
 }
