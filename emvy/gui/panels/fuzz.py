@@ -148,6 +148,13 @@ class FuzzPanel(QWidget):
         self._emv_cid.addItem("Aprobar offline (TC)", "40")
         self._emv_cid.addItem("Pedir online (ARQC)", "80")
         self._emv_cid.addItem("Declinar (AAC)", "00")
+        # Perfil contactless de la tarjeta EMV emulada: qVSDC (fast-path Visa,
+        # criptograma en el GPO) o MSD (Magnetic Stripe Data, el camino más
+        # viejo al que algunos kernels de terminal caen; usa la Visa canned).
+        self._emv_profile = QComboBox()
+        self._emv_profile.addItem("Perfil: qVSDC", "qvsdc")
+        self._emv_profile.addItem("Perfil: MSD", "msd")
+        self._emv_profile.currentIndexChanged.connect(self._emv_profile_changed)
         stop = QPushButton("Detener"); stop.clicked.connect(self._stop_ndef)
         stop.setIcon(icon("square"))
         reboot = QPushButton("Reboot"); reboot.clicked.connect(self._reboot)
@@ -164,6 +171,7 @@ class FuzzPanel(QWidget):
         sr.addWidget(QLabel("Escanear tarjeta:")); sr.addWidget(scan_mem)
         sr.addWidget(scan_ram)
         sr.addWidget(QLabel("Decisión:")); sr.addWidget(self._emv_cid)
+        sr.addWidget(self._emv_profile)
         sr.addStretch(1)
         self._emv_scan.hide()
 
@@ -265,26 +273,38 @@ class FuzzPanel(QWidget):
             self.win.notify.emit(f"NDEF: {e}"); return
         self._ndef_hex.setText(to_hex(msg))
 
+    def _emv_profile_changed(self) -> None:
+        """MSD usa la Visa de prueba canned del firmware: la fuente de captura
+        (selector/escaneo) no aplica, así que se deshabilita para no confundir."""
+        is_msd = self._emv_profile.currentData() == "msd"
+        self._ndef_cap.setDisabled(is_msd)
+        self._emv_scan.setDisabled(is_msd)
+
     def _emit(self) -> None:
         """Un solo botón: emula según el MODO de la Fuente (EMV o NFC/NDEF)."""
         if self._ndef_src.currentData() == "emv":
             cid = self._emv_cid.currentData()
+            profile = self._emv_profile.currentData()
+            if profile == "msd":
+                # MSD ignora la fuente de captura: siempre la Visa canned del firmware.
+                self.win.emit_emv(cid=cid, profile=profile)
+                return
             sel = self._ndef_cap.currentData()
             if sel == "__ram__":                       # RAM del firmware (BomberCat)
-                self.win.emit_emv(from_ram=True, cid=cid)
+                self.win.emit_emv(from_ram=True, cid=cid, profile=profile)
                 return
             if sel == "__mem__":                       # RAM de la app
                 if getattr(self.win, "_scanned_card", None) is None:
                     self.win.notify.emit("No hay tarjeta en memoria. Usa Escanear→memoria.")
                     return
-                self.win.emit_emv(card=self.win._scanned_card, cid=cid)
+                self.win.emit_emv(card=self.win._scanned_card, cid=cid, profile=profile)
                 return
             try:
                 card = self._load_capture_card()      # None = tarjeta de prueba fija
             except Exception as e:  # noqa: BLE001
                 self.win.notify.emit(f"Captura EMV: {e}")
                 return
-            self.win.emit_emv(card, cid=cid)
+            self.win.emit_emv(card, cid=cid, profile=profile)
             return
         from ...core.hexutil import from_hex
         hexval = self._ndef_hex.text().strip()

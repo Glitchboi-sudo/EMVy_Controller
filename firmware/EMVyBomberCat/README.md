@@ -16,7 +16,7 @@ todo manejable por **serie** desde EMVyController.
 | `MAG:<track1>\|<track2>`   | MAG    | Emula un swipe de banda magnética (magspoof) → `OK`  |
 | `EMU:<hex>`                | NDEF   | Emula un tag NFC Type 4 (NDEF); observable y cancelable |
 | `CARDSCAN`                 | EMV    | Lee una tarjeta EMV por NFC y la guarda en **RAM** del firmware |
-| `EMUEMV[:aid\|pan\|exp\|t2\|cid\|RAM[ \|cid]]` | EMV | Emula tarjeta EMV: sin args=Visa prueba; `:hex…`=captura del host; `:RAM`=la escaneada con CARDSCAN; `cid` (5º campo) = decisión de criptograma 40=TC offline (default host) / 80=ARQC online / 00=AAC |
+| `EMUEMV[:MSD\|aid\|pan\|exp\|t2\|cid\|RAM[ \|cid]]` | EMV | Emula tarjeta EMV: sin args=Visa prueba perfil **qVSDC** (default); `:MSD`=perfil **MSD** (Magnetic Stripe Data, GPO formato `80`, sin criptograma); `:hex…`=captura del host (qVSDC); `:RAM`=la escaneada con CARDSCAN (qVSDC); `cid` (5º campo) = decisión de criptograma 40=TC offline (default host) / 80=ARQC online / 00=AAC (no aplica en MSD) |
 | `STOP`                     | EMU    | Detiene la emulación en curso (NDEF o EMV) → `EMU:DONE` |
 | `REBOOT` / `RESET`         | —      | Reinicia el MCU (`NVIC_SystemReset`); el USB se re-enumera |
 
@@ -53,6 +53,23 @@ Con `EMUEMV:<aid>|<pan>|<exp>|<track2>`
 (hex; vacío = default) presenta los datos de una **captura real** en vez de la Visa de prueba;
 el firmware confirma los campos. `emvy bombercat emv-emulate [--card cap.json] [--cid 40|80|00]`
 o la Fuente "EMV · tarjeta de pago" (con selector de captura y **Decisión**) en la pestaña Fuzzing.
+
+**Perfil MSD (Magnetic Stripe Data)** (`EMUEMV:MSD`): perfil contactless alterno al qVSDC de arriba,
+Fase N1 de [`docs/salmg/nfcopy.md`](../../docs/salmg/nfcopy.md) (puerto del script `NFCopy` de Salvador
+Mendoza). MSD es el camino contactless más viejo y simple — algunos kernels de terminal **caen a MSD**
+cuando el qVSDC no cuadra — y se distingue del qVSDC en un solo punto: el **formato de la respuesta del
+GPO**. qVSDC responde la plantilla `77` con el criptograma (IAD/AC/ATC/CID/CTQ/FFI) empaquetado dentro;
+MSD responde el formato **`80`** (tag 80 primitivo, plano): `80 06 0080 08010100` — **AIP=`0080`** (MSD
+soportado; sin SDA/DDA/CDA) + **AFL=`08010100`** (SFI 1, registros 1-1), **sin criptograma alguno** en el
+GPO (`emvBuildGpoRespMsd`). El AFL hace que el terminal haga READ RECORD (se reusa `emvBuildRecord`, con
+el track2 en el tag 57). El SELECT AID también cambia: label `"VISA CREDIT"` (en vez de `"VISA DEBITO"`)
+y un PDOL corto que solo pide el TTQ (`9F6602`, en vez del PDOL largo de qVSDC) — ambos, igual que el AID
+Visa `A0000000031010`, idénticos a `emvy/core/emulation.py` (la implementación Python de referencia) y al
+`VISAMSD[...]` original de NFCopy. **Aditivo y sin riesgo**: `EMUEMV` a secas (sin `:MSD`) sigue sirviendo
+exactamente el qVSDC de siempre (bytes sin cambios, validado en hardware real); el perfil se fija con
+`gEmuProfile` y se repone a `0` (qVSDC) en cada `STOP`/`RELEASE`/`REBOOT`, así que una sesión MSD nunca
+deja "pegado" el perfil para la siguiente. El log reporta `EMU:START mode=emv profile=msd` al arrancar en
+este perfil (sin sufijo cuando es qVSDC, igual que antes).
 
 **Escanear → RAM → reemular (on-device)**: `CARDSCAN` lee una tarjeta por NFC y la guarda en la RAM del
 firmware (`EMU:SCANNED aid=.. pan=..`); luego `EMUEMV:RAM` la presenta al terminal — todo en la placa, sin

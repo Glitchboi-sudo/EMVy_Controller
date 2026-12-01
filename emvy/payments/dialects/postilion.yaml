@@ -1,0 +1,27 @@
+# Dialecto GENÉRICO "estilo Postilion" (framing TCP común en switches basados
+# en sockets: encabezado de 2 bytes binarios con la longitud del mensaje, sin
+# TPDU, MTI en ASCII). Construido desde la estructura PÚBLICA de framing que
+# documentan integraciones de switch sobre TCP/IP — NO es la especificación
+# propietaria de ningún producto concreto, y no codifica ningún campo/valor de
+# esquema de tarjeta.
+#
+# Difiere de la base (`iso8583-1987`) en: framing (MLI 2 bytes binarios en vez
+# de ninguno), codificación del MTI (ASCII en vez de BCD) y la longitud de un
+# par de campos variables (PAN/Track2 con longitud ASCII en vez de BCD — común
+# en integraciones que prefieren framing "todo texto" sobre el socket).
+extends: iso8583-1987
+description: >
+  Estilo Postilion (genérico): framing TCP con MLI de 2 bytes binarios, sin
+  TPDU, MTI en ASCII. Framing público de switches sobre sockets; no es la
+  spec propietaria de ningún producto.
+
+framing:
+  mli: 2b_bin           # 2 bytes binarios = longitud del mensaje que sigue
+  tpdu_len: 0
+
+mti:
+  encoding: ascii        # 4 bytes ASCII ("0200", etc.)
+
+fields:
+  2:  {name: "PAN", vartype: llvar, len_enc: ascii2}
+  35: {name: "Track 2 Data", vartype: llvar, len_enc: ascii2}

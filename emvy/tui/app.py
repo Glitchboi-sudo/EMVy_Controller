@@ -764,8 +764,11 @@ class EmvyApp(App):
             self.call_from_thread(self.notify, f"NDEF EMU: {e}", severity="error")
 
     @work(thread=True, exclusive=True, group="card")
-    def fuzz_emv_ui(self) -> None:
-        """Emula una tarjeta EMV para perfilar/fuzzear un terminal de pago."""
+    def fuzz_emv_ui(self, profile: str = "qvsdc") -> None:
+        """Emula una tarjeta EMV para perfilar/fuzzear un terminal de pago.
+
+        `profile`: "qvsdc" (default, fast-path Visa con criptograma en el GPO)
+        o "msd" (Magnetic Stripe Data, Visa de prueba canned del firmware)."""
         from ..readers import bombercat
         devs = [d for d in registry.list_all_devices() if d.backend == "bombercat"]
         if not devs:
@@ -773,12 +776,15 @@ class EmvyApp(App):
                                   "No se detectó BomberCat (¿pyserial? ¿conectado?).",
                                   severity="warning")
             return
+        perfil = "MSD" if profile == "msd" else "qVSDC"
         self.call_from_thread(self.notify,
-                              "Emulando tarjeta EMV… acerca el terminal/POS (Detener para parar).")
+                              f"Emulando tarjeta EMV [{perfil}]… acerca el terminal/POS "
+                              "(Detener para parar).")
         try:
             bombercat.emv_emulate(
                 devs[0], timeout=None, stop=self._emu_stop.is_set,
-                on_line=lambda l: self.call_from_thread(self._on_fuzz_ndef_line, l))
+                on_line=lambda l: self.call_from_thread(self._on_fuzz_ndef_line, l),
+                profile=profile)
         except Exception as e:  # noqa: BLE001
             self.call_from_thread(self.notify, f"EMV EMU: {e}", severity="error")
 

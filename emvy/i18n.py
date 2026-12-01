@@ -29,6 +29,7 @@ _CATALOG: dict[str, dict[str, str]] = {
     "nav.charges":    {"es": "Cobros",       "en": "Charges",     "pt": "Cobranças"},
     "nav.poc":        {"es": "PoC",          "en": "PoC",         "pt": "PoC"},
     "nav.intercept":  {"es": "Intercept",    "en": "Intercept",   "pt": "Intercept"},
+    "nav.relaygraph": {"es": "Cadena relay", "en": "Relay chain", "pt": "Cadeia relay"},
     "nav.firmware":   {"es": "BomberCat",    "en": "BomberCat",   "pt": "BomberCat"},
     # -- paneles BomberCat por firmware (ADR-001) -------------------------
     "nav.device":     {"es": "Dispositivo",  "en": "Device",      "pt": "Dispositivo"},

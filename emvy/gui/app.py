@@ -43,6 +43,7 @@ from .panels.intercept import InterceptPanel
 from .panels.poc import PocPanel
 from .panels.projects import ProjectsPanel
 from .panels.readers import ReadersPanel
+from .panels.relay import RelayGraphPanel
 from .panels.settings import SettingsPanel
 from .panels.tools import ToolsPanel
 from .panels.variables import VariablesPanel
@@ -103,6 +104,7 @@ class MainWindow(QMainWindow):
         self.charges_panel = ChargesPanel(self)
         self.poc_panel = PocPanel(self)
         self.intercept_panel = InterceptPanel(self)
+        self.relaygraph_panel = RelayGraphPanel(self)
         # Paneles BomberCat — un Tab por firmware (ADR-001). El DevicePanel es el
         # control-plane (posee el puerto, compila/flashea); los demás son gated.
         self.device_panel = DevicePanel(self)
@@ -130,6 +132,7 @@ class MainWindow(QMainWindow):
             ("charges", self.charges_panel, "nav.charges"),
             ("poc", self.poc_panel, "nav.poc"),
             ("intercept", self.intercept_panel, "nav.intercept"),
+            ("relaygraph", self.relaygraph_panel, "nav.relaygraph"),
             ("device", self.device_panel, "nav.device"),
             ("tags", self.tags_panel, "nav.tags"),
             ("readers_fw", self.readers_fw_panel, "nav.readers_fw"),
@@ -196,7 +199,8 @@ class MainWindow(QMainWindow):
                            ("variables", "sliders"), ("readers", "plug"))),
         ("group.card", (("explorer", "search"), ("tools", "wrench"))),
         ("group.ops", (("charges", "credit-card"), ("poc", "flask"),
-                       ("intercept", "shield"), ("fuzzing", "zap"))),
+                       ("intercept", "shield"), ("relaygraph", "activity"),
+                       ("fuzzing", "zap"))),
         ("group.hardware", (("device", "cpu"), ("tags", "tag"), ("readers_fw", "plug"),
                             ("magspoof", "credit-card"), ("mifare", "key"),
                             ("relay", "radio"))),
@@ -632,7 +636,8 @@ class MainWindow(QMainWindow):
                on_line=self._on_emu_line,
                on_error=lambda m: self.notify.emit(f"NDEF EMU: {m}"))
 
-    def emit_emv(self, card=None, from_ram: bool = False, cid: str = "40") -> None:
+    def emit_emv(self, card=None, from_ram: bool = False, cid: str = "40",
+                 profile: str = "qvsdc") -> None:
         from ..readers import bombercat
         devs = [d for d in registry.list_all_devices() if d.backend == "bombercat"]
         if not devs:
@@ -644,12 +649,13 @@ class MainWindow(QMainWindow):
                f"captura (PAN {card.pan_digits or '?'})")
         decision = {"40": "aprueba offline (TC)", "80": "pide online (ARQC)",
                     "00": "declina (AAC)"}.get(cid, cid)
-        self.console.banner(f"emulación de tarjeta EMV [{who}] — {decision} — "
+        perfil = "MSD" if profile == "msd" else "qVSDC"
+        self.console.banner(f"emulación de tarjeta EMV [{who}] — perfil {perfil} — {decision} — "
                             "acerca el terminal/POS (Detener para parar)")
         submit(self.pool,
                lambda progress=None: bombercat.emv_emulate(
                    devs[0], card=card, from_ram=from_ram, cid=cid, timeout=None,
-                   stop=self._emu_stop.is_set, on_line=progress),
+                   stop=self._emu_stop.is_set, on_line=progress, profile=profile),
                want_progress=True,
                on_line=self._on_emu_line,
                on_error=lambda m: self.notify.emit(f"EMV EMU: {m}"))

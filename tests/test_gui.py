@@ -114,7 +114,7 @@ def test_fuzz_emit_dispatches_by_source(win):
     """El botón único 'Emular' elige NFC o EMV según el MODO de la Fuente."""
     fz = win.fuzz_panel
     calls = []
-    win.emit_emv = lambda card=None, cid="40": calls.append(("emv", cid))  # stubs: sin hardware
+    win.emit_emv = lambda card=None, cid="40", profile="qvsdc": calls.append(("emv", cid))  # stubs: sin hardware
     win.emit_ndef = lambda h: calls.append(("ndef", h))
     # Fuente NFC (tarjeta de prueba) -> emit_ndef con el hex generado
     fz._ndef_src.setCurrentIndex(fz._ndef_src.findData("test"))
@@ -143,7 +143,7 @@ def test_fuzz_emv_source_uses_capture(win):
 
     fz = win.fuzz_panel
     cards = []
-    win.emit_emv = lambda card=None, cid="40": cards.append(card)
+    win.emit_emv = lambda card=None, cid="40", profile="qvsdc": cards.append(card)
     fz._ndef_src.setCurrentIndex(fz._ndef_src.findData("emv"))   # → _reload_captures(canned+RAM)
     fz._ndef_cap.setCurrentIndex(fz._ndef_cap.findText("mc1"))   # la captura guardada
     fz._emit()
@@ -159,7 +159,7 @@ def test_fuzz_emv_ram_sources(win):
     from emvy.payments import EmvCard
     fz = win.fuzz_panel
     calls = []
-    win.emit_emv = lambda card=None, from_ram=False, cid="40": calls.append((card, from_ram))
+    win.emit_emv = lambda card=None, from_ram=False, cid="40", profile="qvsdc": calls.append((card, from_ram))
     fz._ndef_src.setCurrentIndex(fz._ndef_src.findData("emv"))   # puebla el picker (canned+RAM+capturas)
     # RAM del BomberCat
     fz._ndef_cap.setCurrentIndex(fz._ndef_cap.findData("__ram__"))
@@ -251,8 +251,8 @@ def test_all_tabs(win):
     tabs = win.tabs
     assert win._tab_ids == [
         "home", "projects", "variables", "readers", "explorer", "tools",
-        "charges", "poc", "intercept", "device", "tags", "readers_fw",
-        "magspoof", "mifare", "relay", "fuzzing", "settings"]
+        "charges", "poc", "intercept", "relaygraph", "device", "tags",
+        "readers_fw", "magspoof", "mifare", "relay", "fuzzing", "settings"]
     assert [tabs.tabText(i) for i in range(tabs.count())] == [
         i18n.t("nav." + tid) for tid in win._tab_ids]
 

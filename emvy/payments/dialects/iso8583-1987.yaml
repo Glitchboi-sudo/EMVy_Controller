@@ -1,0 +1,58 @@
+# Dialecto GENÉRICO ISO 8583:1987 (base de la que heredan los demás).
+#
+# Estructura pública del estándar: MTI de 4 dígitos (aquí BCD, 2 bytes — el
+# estilo "mainframe" clásico), bitmap primario+secundario binario, DEs LLVAR/
+# LLLVAR con longitud BCD. Sin framing de transporte (ni MLI ni TPDU): es el
+# mensaje "desnudo" tal como lo describe el estándar antes de que cada red
+# (X.25, TCP/IP, SNA…) le añada su propio encabezado.
+#
+# NO incluye campos/valores propietarios de ningún esquema de tarjeta (Visa/
+# Mastercard/Amex): solo la estructura de DEs de propósito general que
+# describe el estándar (monto, fecha/hora, PAN, STAN, códigos de respuesta…).
+name: iso8583-1987
+description: >
+  ISO 8583:1987 genérico — MTI BCD (2 bytes), bitmap binario, sin framing de
+  transporte. Base de la que extienden los dialectos de switch.
+
+framing:
+  mli: none            # sin Message Length Indicator
+  tpdu_len: 0           # sin TPDU
+
+mti:
+  encoding: bcd         # "ascii" (4 bytes ASCII) | "bcd" (2 bytes BCD)
+
+fields:
+  2:  {name: "PAN", vartype: llvar, len_enc: bcd2}
+  3:  {name: "Processing Code", vartype: fixed, length: 3}
+  4:  {name: "Amount, Transaction", vartype: fixed, length: 6}
+  7:  {name: "Transmission Date/Time", vartype: fixed, length: 5}
+  11: {name: "STAN", vartype: fixed, length: 3}
+  12: {name: "Local Transaction Time", vartype: fixed, length: 3}
+  13: {name: "Local Transaction Date", vartype: fixed, length: 2}
+  14: {name: "Expiration Date", vartype: fixed, length: 2}
+  18: {name: "Merchant Category Code", vartype: fixed, length: 2}
+  22: {name: "POS Entry Mode", vartype: fixed, length: 2}
+  23: {name: "PAN Sequence Number", vartype: fixed, length: 2}
+  24: {name: "NII / Function Code", vartype: fixed, length: 2}
+  25: {name: "POS Condition Code", vartype: fixed, length: 1}
+  32: {name: "Acquiring Institution ID", vartype: llvar, len_enc: bcd2}
+  35: {name: "Track 2 Data", vartype: llvar, len_enc: bcd2}
+  37: {name: "Retrieval Reference Number", vartype: fixed, length: 12}
+  38: {name: "Authorization ID Response", vartype: fixed, length: 6}
+  39: {name: "Response Code", vartype: fixed, length: 2}
+  41: {name: "Card Acceptor Terminal ID", vartype: fixed, length: 8}
+  42: {name: "Card Acceptor ID", vartype: fixed, length: 15}
+  43: {name: "Card Acceptor Name/Location", vartype: fixed, length: 40}
+  48: {name: "Additional Data (Private)", vartype: lllvar, len_enc: bcd3}
+  49: {name: "Currency Code, Transaction", vartype: fixed, length: 2}
+  52: {name: "PIN Data", vartype: fixed, length: 8}
+  53: {name: "Security Related Control Info", vartype: fixed, length: 8}
+  54: {name: "Additional Amounts", vartype: lllvar, len_enc: bcd3}
+  55: {name: "ICC Data (EMV)", vartype: lllvar, len_enc: bin2}
+  59: {name: "Reserved (National)", vartype: lllvar, len_enc: bcd3}
+  62: {name: "Reserved (Private)", vartype: lllvar, len_enc: bcd3}
+  63: {name: "Reserved (Private)", vartype: lllvar, len_enc: bcd3}
+  64: {name: "MAC (Primary)", vartype: fixed, length: 8}
+  70: {name: "Network Management Info Code", vartype: fixed, length: 2}
+  90: {name: "Original Data Elements", vartype: fixed, length: 42}
+  128: {name: "MAC (Secondary)", vartype: fixed, length: 8}

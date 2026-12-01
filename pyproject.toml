@@ -22,7 +22,8 @@ nfc = ["nfcpy>=1.0"]
 msr = ["pyserial>=3.5", "evdev>=1.6"]
 gp = ["pycryptodome>=3.19"]   # GlobalPlatform SCP02/SCP03 (3DES/AES/CMAC)
 bombercat = ["pyserial>=3.5"]
-relay = ["paho-mqtt>=1.6"]
+relay = ["paho-mqtt>=1.6", "cryptography>=42"]  # MQTT (relay NFCGate) + TLS pareado (proxy remoto)
+agent = ["anthropic>=0.40", "openai>=1.0"]  # agente LLM (opcional); el backend 'local' no necesita ninguno
 dev = ["pytest>=7.0"]
 
 [project.scripts]

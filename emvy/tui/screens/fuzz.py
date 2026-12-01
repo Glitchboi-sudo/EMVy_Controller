@@ -95,6 +95,8 @@ class FuzzScreen(Vertical):
                              "responde PPSE/SELECT/GPO y muestra qué pide — TTQ/monto/país…):",
                              classes="fz-desc")
                 with Horizontal(classes="fz-row"):
+                    yield Select([("qVSDC", "qvsdc"), ("MSD", "msd")],
+                                 value="qvsdc", allow_blank=False, id="fz_emv_profile")
                     yield Button("Emular tarjeta EMV", id="fz_emv_emit", variant="error")
 
         yield Static("SALIDA", classes="fz-sub")
@@ -219,9 +221,10 @@ class FuzzScreen(Vertical):
 
     @on(Button.Pressed, "#fz_emv_emit")
     def _emv_emit(self):
-        self.log("[yellow]→ EMU tarjeta EMV (perfilar terminal)[/]")
+        profile = self.query_one("#fz_emv_profile", Select).value
+        self.log(f"[yellow]→ EMU tarjeta EMV (perfilar terminal) · perfil {profile}[/]")
         self.app.emu_arm()
-        self.app.fuzz_emv_ui()
+        self.app.fuzz_emv_ui(profile=profile)
 
     @on(Button.Pressed, "#fz_ndef_stop")
     def _ndef_stop(self):

@@ -17,6 +17,10 @@ ENTRY = os.path.join(SPECPATH, "emvy_gui.py")
 datas = [
     (os.path.join(ROOT, "firmware"), "firmware"),
     (os.path.join(ROOT, "emvy", "gui", "assets"), "emvy/gui/assets"),
+    # Dialectos ISO 8583 (YAML) que lee `payments.dialects` en tiempo de ejecución
+    # (DIALECTS_DIR = Path(__file__).parent/"dialects" — relativo al paquete, así
+    # que resuelve bien tanto en código fuente como dentro de _MEIPASS al congelar).
+    (os.path.join(ROOT, "emvy", "payments", "dialects"), os.path.join("emvy", "payments", "dialects")),
 ]
 
 # pyscard (smartcard) y pyserial cargan submódulos por nombre → declararlos.

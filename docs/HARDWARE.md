@@ -86,3 +86,44 @@ emvy bombercat fw flash NFCGate      # descarga + flashea (bootloader UF2)
 
 Para el detalle de la emulación NDEF/EMV observable, los comandos serie y el relay NFC, ver
 `CLAUDE.md §9`.
+
+## Relay MITM de contacto (vpcd / vsmartcard)
+
+El relay de **contacto** terminal↔tarjeta de EMVy (`emvy relay start`) no necesita hardware
+extra además del lector PC/SC que ya uses: el SO ve una **tarjeta virtual** servida por el driver
+**`vpcd`** del proyecto **vsmartcard**, y EMVy reenvía cada APDU al lector real (opcionalmente
+pasándolo por el motor de mutaciones e intercept, y grabándolo). Es la Fase 1 de
+`docs/atrium/05-relay-mitm-y-hardware.md`.
+
+**Qué hace falta (una vez):** compilar e instalar **vsmartcard** (`vpcd` + `virtualsmartcard`)
+desde fuente — no suele venir en paquetes. En Arch/Debian, a grandes rasgos:
+
+```sh
+# deps de build: pcsclite, help2man, autotools (ajusta al gestor de tu distro)
+git clone https://github.com/frankmorgner/vsmartcard
+cd vsmartcard/virtualsmartcard
+autoreconf -vis && ./configure --sysconfdir=/etc && make && sudo make install
+# registra el lector virtual vpcd en pcscd:
+#   /etc/reader.conf.d/vpcd  → FRIENDLYNAME "Virtual PCD", DEVICENAME 0.0.0.0:0x8C7B (35963), LIBPATH .../libifdvpcd.so
+sudo systemctl restart pcscd
+```
+
+`vpcd` queda **escuchando** en `localhost:35963` (puerto por defecto). Comprueba el estado con:
+
+```sh
+emvy relay status            # ¿vpcd accesible? ¿lector virtual registrado en PC/SC?
+```
+
+**Uso:**
+
+```sh
+emvy -r 0 relay start                      # reenvía el lector 0 a la tarjeta virtual
+emvy -r 0 relay start --mutations COMBO-A   # + muta en vuelo (playbook COMBO)
+emvy -r 0 -R relay start                     # + graba la sesión (<proyecto>/sessions/)
+```
+
+Pon la tarjeta real en el lector `-r`, arranca el relay (foreground, **Ctrl-C** para parar) y usa
+el terminal/POS contra la tarjeta virtual: su tráfico pasa por EMVy. El protocolo de socket de
+`vpcd` lo habla `emvy/readers/vpcd.py` directamente (no depende de la librería de vsmartcard en
+tiempo de ejecución); la lógica es testeable offline (`tests/test_vpcd.py` con socket falso), pero
+el **camino end-to-end requiere vpcd instalado** y validarlo con un lector + tarjeta reales.

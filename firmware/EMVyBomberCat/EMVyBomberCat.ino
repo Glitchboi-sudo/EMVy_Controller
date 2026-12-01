@@ -98,6 +98,12 @@ static const unsigned long EMU_MAX_MS = 180000UL;  // ventana de seguridad: auto
 // con datos canned para que un TERMINAL de pago avance y revele su config
 // (PDOL: TTQ/monto/país/divisa/UN…, y CDOL1 en el GENERATE AC). Sin cripto real.
 static int gEmuMode = 0;   // struct DolItem vive en emv_emu.h
+// Perfil contactless dentro del modo EMV (gEmuMode==1): 0 = qVSDC (default,
+// validado en hardware real — NO tocar su comportamiento), 1 = MSD (Magnetic
+// Stripe Data, Fase N1 de docs/salmg/nfcopy.md: GPO formato 80, sin
+// criptograma — paralelo a `emvy/core/emulation.py`). Se fija con
+// `EMUEMV:MSD` y se repone a 0 (qVSDC) en cada STOP/RELEASE/REBOOT.
+static uint8_t gEmuProfile = 0;
 
 // ---------------------------------------------------------------------------
 // Parámetros de terminal (México, attended online POS)
@@ -2038,6 +2044,12 @@ static const DolItem EMV_PDOL[] = {
 };
 static const int EMV_NUM_PDOL = (int)(sizeof(EMV_PDOL)/sizeof(EMV_PDOL[0]));
 
+// PDOL del perfil MSD (N1, docs/salmg/nfcopy.md): solo pide el TTQ (9F66,
+// 2 bytes) — idéntico a `emvy/core/emulation.py::DEFAULT_PDOL`
+// ("9F6602") y al `VISAMSD[1]` de NFCopy. NO sustituye EMV_PDOL_BYTES
+// (qVSDC); se usa solo cuando gEmuProfile==1.
+static const uint8_t EMV_PDOL_MSD_BYTES[] = {0x9F,0x66,0x02};
+
 // CDOL1 que ponemos en el registro (tag 8C) + tabla para trocear el GENERATE AC.
 static const uint8_t EMV_CDOL1_BYTES[] = {
   0x9F,0x02,0x06, 0x9F,0x03,0x06, 0x9F,0x1A,0x02, 0x95,0x05, 0x5F,0x2A,0x02,
@@ -2086,6 +2098,9 @@ static const uint8_t *cardT2 (uint8_t *l){ if(gCardCustom&&gCardT2Len){*l=gCardT
 // Label de la tarjeta emulada, copiado de una Visa Debito REAL leída en el
 // BomberCat ("VISA DEBITO" en 50/9F12 dentro del PPSE y del FCI del AID).
 static const char *cardLabel(uint8_t *l) {
+  // Perfil MSD (N1): label fija "VISA CREDIT" (igual que VISAMSD/emulation.py),
+  // independiente del AID cargado — no toca la rama qVSDC de abajo.
+  if (gEmuProfile == 1) { *l = 11; return "VISA CREDIT"; }
   uint8_t aidlen; const uint8_t *aid = cardAid(&aidlen);
   if (aidlen >= 5 && !memcmp(aid, "\xA0\x00\x00\x00\x03", 5)) { *l = 11; return "VISA DEBITO"; }
   if (aidlen >= 5 && !memcmp(aid, "\xA0\x00\x00\x00\x04", 5)) { *l = 10; return "MASTERCARD"; }
@@ -2145,8 +2160,14 @@ static int emvBuildAidFci(const uint8_t *aid, uint8_t aidlen, uint8_t *out) {
   static const uint8_t langs[8] = {'e','s','p','t','e','n','f','r'};      // 5F2D
   a5[a++]=0x5F; a5[a++]=0x2D; a5[a++]=0x08; memcpy(&a5[a],langs,8); a+=8;
   a5[a++]=0x9F; a5[a++]=0x11; a5[a++]=0x01; a5[a++]=0x01;
-  a5[a++]=0x9F; a5[a++]=0x38; a5[a++]=(uint8_t)sizeof(EMV_PDOL_BYTES);
-  memcpy(&a5[a], EMV_PDOL_BYTES, sizeof(EMV_PDOL_BYTES)); a += (int)sizeof(EMV_PDOL_BYTES);
+  a5[a++]=0x9F; a5[a++]=0x38;
+  if (gEmuProfile == 1) {                              // MSD: PDOL corto (solo TTQ)
+    a5[a++]=(uint8_t)sizeof(EMV_PDOL_MSD_BYTES);
+    memcpy(&a5[a], EMV_PDOL_MSD_BYTES, sizeof(EMV_PDOL_MSD_BYTES)); a += (int)sizeof(EMV_PDOL_MSD_BYTES);
+  } else {                                              // qVSDC: PDOL completo (default, sin cambios)
+    a5[a++]=(uint8_t)sizeof(EMV_PDOL_BYTES);
+    memcpy(&a5[a], EMV_PDOL_BYTES, sizeof(EMV_PDOL_BYTES)); a += (int)sizeof(EMV_PDOL_BYTES);
+  }
   if (visa) {
     static const uint8_t ttf[6] = {0x52,0x04,0x84,0x04,0x84,0x30};         // 9F5A real
     uint8_t panl; const uint8_t *pan = cardPan(&panl);
@@ -2227,6 +2248,25 @@ static int emvBuildGpoResp(uint8_t *out) {
   if (i <= 127) { out[o++]=(uint8_t)i; }
   else          { out[o++]=0x81; out[o++]=(uint8_t)i; }
   memcpy(&out[o],b,i); o+=i;
+  return o;
+}
+
+// Construye la respuesta del GPO en el perfil **MSD** (Magnetic Stripe Data) —
+// Fase N1 de docs/salmg/nfcopy.md, puerto del script NFCopy (Salvador
+// Mendoza): formato de respuesta **`80`** (tag 80 PRIMITIVO = AIP + AFL
+// concatenados), SIN plantilla 77 y SIN criptograma dentro — esa es la
+// diferencia entera frente al fast-path qVSDC de `emvBuildGpoResp` arriba.
+// AIP=`0080` (MSD soportado; sin SDA/DDA/CDA) y AFL=`08010100` (SFI 1,
+// registros 1-1): idénticos a `emvy/core/emulation.py::gpo_msd()` y al
+// `VISAMSD[2]` original de NFCopy. El terminal, al ver AFL, hace READ RECORD
+// (reusa `emvBuildRecord`, con el track2 en el tag 57).
+static int emvBuildGpoRespMsd(uint8_t *out) {
+  static const uint8_t AIP_MSD[2] = {0x00, 0x80};
+  static const uint8_t AFL_MSD[4] = {0x08, 0x01, 0x01, 0x00};
+  int o = 0;
+  out[o++] = 0x80; out[o++] = 0x06;              // tag 80, longitud 6 (AIP+AFL)
+  memcpy(&out[o], AIP_MSD, sizeof(AIP_MSD)); o += (int)sizeof(AIP_MSD);
+  memcpy(&out[o], AFL_MSD, sizeof(AFL_MSD)); o += (int)sizeof(AFL_MSD);
   return o;
 }
 
@@ -2324,7 +2364,9 @@ static void emvCardRespond(const uint8_t *cmd, uint8_t n, uint8_t *rsp, unsigned
     emvAppendSw(rsp, rspLen, 0x90, 0x00); return;
   }
   if (cla == 0x80 && ins == 0xA8) {                      // GET PROCESSING OPTIONS
-    *rspLen = (unsigned short)emvBuildGpoResp(rsp);      // qVSDC: criptograma en el 77
+    *rspLen = (gEmuProfile == 1)
+      ? (unsigned short)emvBuildGpoRespMsd(rsp)          // MSD: formato 80, sin criptograma
+      : (unsigned short)emvBuildGpoResp(rsp);            // qVSDC (default): criptograma en el 77
     emvAppendSw(rsp, rspLen, 0x90, 0x00); return;
   }
   if (ins == 0xB2) {                                     // READ RECORD
@@ -2396,6 +2438,7 @@ static void emuStop(const char *reason) {
   nfc.setReaderWriterMode();
   nfc.startDiscovery();
   gPassthroughActive = false;
+  gEmuProfile = 0;   // siguiente EMUEMV vuelve a qVSDC por defecto (N1)
   Serial.print("EMU:DONE sent="); Serial.print(gEmuSentCount);
   Serial.print(" reason="); Serial.println(reason);
 }
@@ -2427,7 +2470,10 @@ static bool emuStart(int mode) {
     return false;
   }
   gEmuActive = true; gEmuStart = millis();
-  if (mode == 1) Serial.println("EMU:START mode=emv");
+  if (mode == 1) {
+    if (gEmuProfile == 1) Serial.println("EMU:START mode=emv profile=msd");
+    else                  Serial.println("EMU:START mode=emv");   // qVSDC (default, sin cambios)
+  }
   else { Serial.print("EMU:START len="); Serial.println(gEmuLen); }
   return true;
 }
@@ -2661,20 +2707,34 @@ static void handleSerialCmd(const String &cmd) {
     return;
   }
 
-  // EMUEMV[:<aid>|<pan>|<exp>|<track2>[|<cid>]|RAM[|<cid>]] — emula una TARJETA
-  // EMV para perfilar/fuzzear un terminal de pago (responde PPSE/SELECT/GPO/
-  // READ RECORD/GEN AC y reporta lo que pide). Sin parámetros usa una Visa de
-  // prueba; con `:<hex...>` inyecta los datos REALES de una captura (host); con
-  // `:RAM` reemula la tarjeta guardada en RAM por CARDSCAN. El campo opcional
-  // `<cid>` (00/40/80) fija la decisión de criptograma: 40=TC aprueba offline y
-  // el cobro COMPLETA, 80=ARQC fuerza online, 00=AAC declina. Se para igual que
-  // la NDEF. Debe ir ANTES de "EMU:".
+  // EMUEMV[:MSD|<aid>|<pan>|<exp>|<track2>[|<cid>]|RAM[|<cid>]] — emula una
+  // TARJETA EMV para perfilar/fuzzear un terminal de pago (responde PPSE/
+  // SELECT/GPO/READ RECORD/GEN AC y reporta lo que pide). Sin parámetros usa
+  // una Visa de prueba en perfil **qVSDC** (default, GPO formato 77 con
+  // criptograma — sin cambios); con `:MSD` cambia al perfil **MSD** (Fase N1,
+  // docs/salmg/nfcopy.md: GPO formato 80, AIP=0080, SIN criptograma — ver
+  // `emvBuildGpoRespMsd`/`emvy/core/emulation.py`); con `:<hex...>` inyecta los
+  // datos REALES de una captura (host); con `:RAM` reemula la tarjeta guardada
+  // en RAM por CARDSCAN. El campo opcional `<cid>` (00/40/80) fija la decisión
+  // de criptograma: 40=TC aprueba offline y el cobro COMPLETA, 80=ARQC fuerza
+  // online, 00=AAC declina (no aplica en MSD: no hay criptograma en el GPO).
+  // Se para igual que la NDEF (STOP/RELEASE/REBOOT reponen el perfil a qVSDC).
+  // Debe ir ANTES de "EMU:".
   if (up.startsWith("EMUEMV")) {
     int colon = c.indexOf(':');
     if (colon >= 0) {
       String rest = c.substring(colon + 1); rest.trim();
       String ru = rest; ru.toUpperCase();
-      if (ru.startsWith("RAM")) {
+      if (ru == "MSD" || ru.startsWith("MSD|")) {
+        gEmuProfile = 1;                     // perfil MSD (N1): GPO formato 80
+        int bar = rest.indexOf('|');          // MSD|<cid> (opcional, por simetría)
+        if (bar >= 0) {
+          uint8_t v[1];
+          String t = rest.substring(bar + 1); t.trim();
+          if (hexDecode(t.c_str(), v, 1) == 1) gEmuCid = v[0];
+        }
+      } else if (ru.startsWith("RAM")) {
+        gEmuProfile = 0;                      // RAM reemula en qVSDC (default)
         if (!gCardCustom)
           Serial.println("# EMUEMV:RAM sin tarjeta en RAM — usando tarjeta de prueba");
         // usa gCard* tal cual (de CARDSCAN o un EMUEMV: previo); no la toca
@@ -2685,11 +2745,13 @@ static void handleSerialCmd(const String &cmd) {
           if (hexDecode(t.c_str(), v, 1) == 1) gEmuCid = v[0];
         }
       } else {
+        gEmuProfile = 0;                      // inyección de captura: qVSDC (default)
         uint8_t cid = emvParseCard(rest);
         if (cid) gEmuCid = cid;
       }
     } else {
-      gCardCustom = false;                 // EMUEMV a secas = tarjeta de prueba canned
+      gEmuProfile = 0;                     // EMUEMV a secas = qVSDC (default, sin cambios)
+      gCardCustom = false;                 // tarjeta de prueba canned
     }
     emuStart(1);
     return;

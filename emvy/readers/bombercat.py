@@ -825,8 +825,20 @@ def probe_card(device, amount_cents: int = 0, country: str = "0484",
 
 
 def emv_emulate(device, card=None, from_ram: bool = False, cid: str = "40",
-                timeout: float | None = None, on_line=None, stop=None) -> list[str]:
+                timeout: float | None = None, on_line=None, stop=None,
+                profile: str = "qvsdc") -> list[str]:
     """Emula una **tarjeta EMV** para perfilar/fuzzear un TERMINAL de pago.
+
+    `profile` elige el perfil contactless que presenta la tarjeta emulada:
+      * ``"qvsdc"`` (default) → fast-path Visa con criptograma en el GPO
+        (formato 77); soporta inyectar datos reales de una captura (`card=`) o
+        reemular la RAM (`from_ram=`).
+      * ``"msd"`` → Magnetic Stripe Data (GPO formato 80, AIP `0080`, Track2 en
+        el tag 57): el camino contactless más viejo, al que algunos kernels de
+        terminal **caen**. Usa la Visa de prueba canned del firmware
+        (`EMUEMV:MSD`, Fase N1 de `docs/salmg/nfcopy.md`); `card`/`from_ram` se
+        ignoran en este perfil. Requiere el firmware EMVyBomberCat con soporte
+        MSD.
 
     En vez de un tag NDEF, el firmware responde al flujo EMV contactless
     (PPSE→FCI→SELECT AID→GPO→READ RECORD→GENERATE AC), para que el terminal
@@ -856,7 +868,14 @@ def emv_emulate(device, card=None, from_ram: bool = False, cid: str = "40",
     cid = (cid or "40").upper().removeprefix("0X")
     if cid not in ("00", "40", "80"):
         raise ValueError(f"cid inválido {cid!r}: usa '40' (TC), '80' (ARQC) o '00' (AAC)")
-    if from_ram:
+    profile = (profile or "qvsdc").lower()
+    if profile not in ("qvsdc", "msd"):
+        raise ValueError(f"profile inválido {profile!r}: usa 'qvsdc' o 'msd'")
+    if profile == "msd":
+        # MSD: Visa canned del firmware (formato 80). No combina con
+        # inyección de captura ni RAM — el firmware sirve sus propios valores.
+        start = f"EMUEMV:MSD|{cid}"
+    elif from_ram:
         start = f"EMUEMV:RAM|{cid}"
     elif card is not None and _emv_card_params(card).strip("|"):
         start = "EMUEMV:" + _emv_card_params(card) + f"|{cid}"

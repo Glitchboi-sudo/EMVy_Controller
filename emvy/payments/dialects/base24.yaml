@@ -1,0 +1,25 @@
+# Dialecto GENÉRICO "estilo BASE24" (framing clásico de switch mainframe: TPDU
+# de 5 bytes + Message Length Indicator de 2 bytes BCD delante del mensaje
+# ISO 8583, MTI BCD). Construido desde la estructura PÚBLICA de framing
+# TPDU+MLI que documentan integraciones de switch sobre X.25/SNA — NO es la
+# especificación propietaria de ningún producto concreto, y no codifica
+# ningún campo/valor de esquema de tarjeta.
+#
+# Difiere de la base (`iso8583-1987`) en: framing (TPDU de 5 bytes + MLI de 2
+# bytes BCD) y un campo privado reservado adicional (DE 48 como LLLVAR BCD,
+# usado aquí de forma genérica para "additional data").
+extends: iso8583-1987
+description: >
+  Estilo BASE24 (genérico): framing TPDU de 5 bytes + MLI de 2 bytes BCD,
+  MTI en BCD. Framing público TPDU+MLI; no es la spec propietaria de ningún
+  producto.
+
+framing:
+  mli: 2b_bcd           # 2 bytes BCD = longitud del mensaje (TPDU+MTI+bitmap+DEs)
+  tpdu_len: 5            # TPDU: 1 byte ID + 2 bytes destino + 2 bytes origen
+
+mti:
+  encoding: bcd
+
+fields:
+  48: {name: "Additional Data (Private, binary length)", vartype: llvar, len_enc: bin2}

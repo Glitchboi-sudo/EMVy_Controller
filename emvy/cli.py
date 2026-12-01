@@ -610,7 +610,12 @@ def cmd_track(args) -> int:
 
 def cmd_iso8583(args) -> int:
     """Traduce un mensaje ISO 8583 crudo (hex) a algo legible. Auto-detecta la
-    dirección (envío/recepción) desde el MTI, así que sirve para SEND y RCV."""
+    dirección (envío/recepción) desde el MTI, así que sirve para SEND y RCV.
+
+    `--detect` rankea los dialectos conocidos (`payments.dialects`) sobre el
+    mensaje en vez de traducir. `--dialect NAME` traduce usando el framing/
+    spec de ese dialecto (MLI/TPDU/MTI ASCII o BCD) en vez del spec embebido
+    por defecto. Sin flags, el comportamiento es el de siempre."""
     from .payments import iso8583
     raw_hex = args.hex
     if raw_hex == "-":                       # leer de stdin (para pipelines)
@@ -620,14 +625,231 @@ def cmd_iso8583(args) -> int:
         data = bytes.fromhex(raw_hex)
     except ValueError:
         print(c("Hex inválido.", "red")); return 1
-    try:
-        view = iso8583.translate(data)
-    except Exception as e:                    # bitmap/DE inconsistente con el spec
-        print(c(f"No se pudo parsear como ISO 8583: {e}", "red"))
-        print(c("¿Falta algún DE en el spec o el mensaje está truncado?", "grey"))
-        return 1
+
+    if getattr(args, "detect", False):
+        from .payments import dialects
+        ranking = dialects.detect_dialect(data)
+        if not ranking:
+            print(c("No hay dialectos disponibles (emvy/payments/dialects/*.yaml).",
+                    "yellow"))
+            return 1
+        print(c("Detección de dialecto (score 0..1, descendente):", "bold"))
+        for name, score in ranking:
+            print(f"  {c(name, 'cyan'):<16} {score:.4f}")
+        return 0
+
+    dialect_name = getattr(args, "dialect", None)
+    if dialect_name:
+        from .payments import dialects
+        try:
+            dialect = dialects.load_dialect(dialect_name)
+            mti, fields, _tpdu = dialect.parse(data)
+        except dialects.DialectError as e:
+            print(c(f"No se pudo parsear con el dialecto {dialect_name!r}: {e}", "red"))
+            return 1
+        except Exception as e:
+            print(c(f"No se pudo parsear con el dialecto {dialect_name!r}: {e}", "red"))
+            print(c("¿Falta algún DE en el dialecto o el mensaje está truncado?", "grey"))
+            return 1
+        des = []
+        for de in sorted(fields):
+            value = fields[de]
+            interp, tlvs = iso8583._interp_de(de, value)
+            name = dialect.spec[de].name if de in dialect.spec else f"DE{de}"
+            des.append(iso8583.DEView(de=de, name=name, raw=value, interp=interp, tlvs=tlvs))
+        view = iso8583.Iso8583View(mti=iso8583.describe_mti(mti), des=des)
+    else:
+        try:
+            view = iso8583.translate(data)
+        except Exception as e:                    # bitmap/DE inconsistente con el spec
+            print(c(f"No se pudo parsear como ISO 8583: {e}", "red"))
+            print(c("¿Falta algún DE en el spec o el mensaje está truncado?", "grey"))
+            return 1
     print(view.text(color=c))
+
+    fields = {dv.de: dv.raw for dv in view.des}
+    if 55 in fields:
+        from .payments import dialects
+        findings = dialects.de55_crosscheck(fields)
+        if findings:
+            print(c("Cruce DE55 ⇄ campos planos:", "bold"))
+            for line in findings:
+                color_name = "red" if "NO coincide" in line or "Falta" in line else "grey"
+                print(c(f"  · {line}", color_name))
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Comandos: payments (dialectos, verify ARQC, replay de corpus, scoping)
+# ---------------------------------------------------------------------------
+def _load_card_capture(path) -> "EmvCard":
+    """Carga una captura (CardDump o JSON de BomberCat) como `EmvCard`, igual
+    que `cmd_bombercat`/`cmd_poc` (reutilizado aquí para `payments verify`)."""
+    import json as _json
+    text = open(path, "r", encoding="utf-8").read()
+    raw = _json.loads(text)
+    if isinstance(raw, dict) and ("applications" in raw or "blobs" in raw):
+        return EmvCard.from_dump(CardDump.from_json(text))
+    return EmvCard.from_bombercat_json(raw)
+
+
+def cmd_payments(args) -> int:
+    """Capa host ISO 8583: dialectos YAML + detección, verificación ARQC de
+    laboratorio (Book 2), replay de corpus con `--freshen`, y scoping/masking
+    de PAN. Ver `docs/atrium/04-capa-host-iso8583.md`."""
+    action = args.action
+
+    if action == "dialects":
+        from .payments import dialects
+        names = dialects.available_dialects()
+        if not names:
+            print(c("No hay dialectos disponibles (emvy/payments/dialects/*.yaml).",
+                    "yellow"))
+            return 1
+        print(c("Dialectos ISO 8583 disponibles:", "bold"))
+        for name in names:
+            try:
+                d = dialects.load_dialect(name)
+            except dialects.DialectError as e:
+                print(f"  {c(name, 'cyan'):<14} {c(f'(error: {e})', 'red')}")
+                continue
+            print(f"  {c(name, 'cyan'):<14} {d.description}")
+            print(c(f"    framing: mli={d.framing.mli} tpdu_len={d.framing.tpdu_len}"
+                    f"  mti={d.mti_encoding}", "grey"))
+        return 0
+
+    if action == "detect":
+        from .payments import dialects
+        raw_hex = args.hex
+        if raw_hex == "-":
+            raw_hex = sys.stdin.read()
+        raw_hex = "".join(raw_hex.split())
+        try:
+            data = bytes.fromhex(raw_hex)
+        except ValueError:
+            print(c("Hex inválido.", "red")); return 1
+        ranking = dialects.detect_dialect(data)
+        if not ranking:
+            print(c("No hay dialectos disponibles (emvy/payments/dialects/*.yaml).",
+                    "yellow"))
+            return 1
+        print(c("Detección de dialecto (score 0..1, descendente):", "bold"))
+        for name, score in ranking:
+            print(f"  {c(name, 'cyan'):<16} {score:.4f}")
+        return 0
+
+    if action == "verify":
+        from .payments import emvcrypto
+
+        if getattr(args, "selftest", False):
+            result = emvcrypto.selftest()
+            print(c("Autoprueba emvcrypto (round-trip Book 2):", "bold"))
+            print(c(f"  ok: {result['ok']}", "green" if result["ok"] else "red"))
+            for k, v in result["checks"].items():
+                print(f"    {c(k, 'cyan')}: {v}")
+            print(f"  anchored_to_published_vector: {result['anchored_to_published_vector']}")
+            print(c(f"  {result['note']}", "grey"))
+            return 0 if result["ok"] else 1
+
+        if not args.capture:
+            print(c("Falta la captura: emvy payments verify <captura.json> "
+                    "[--imk-file F|--imk HEX] [--psn NN] (o --selftest).", "red"))
+            return 1
+        from pathlib import Path
+        path = Path(args.capture)
+        if not path.exists():
+            print(c(f"No existe la captura: {path}", "red")); return 1
+        try:
+            card = _load_card_capture(path)
+        except Exception as e:
+            print(c(f"No se pudo leer la captura como EmvCard: {e}", "red")); return 1
+        try:
+            imk = emvcrypto.resolve_imk(args.imk_file, args.imk)
+        except ValueError as e:
+            print(c(str(e), "red")); return 1
+        result = emvcrypto.verify_card(card, imk, psn=args.psn)
+        print(c(f"verified: {result['verified']}", "green" if result["verified"] else "red"))
+        print(f"  pan: {c(result.get('pan') or '?', 'cyan')}   atc: {result.get('atc') or '?'}")
+        if "sk_fingerprint" in result:
+            print(f"  sk_fingerprint: {result['sk_fingerprint']}  (nunca la IMK/SK en claro)")
+        if "arpc" in result:
+            print(f"  arpc: {result['arpc']}")
+        for note in result.get("notes", []):
+            print(c(f"  · {note}", "yellow"))
+        return 0 if result["verified"] else 1
+
+    if action == "replay":
+        import random
+        from pathlib import Path
+        from .payments import replay as replaymod
+        from .payments.switch import SwitchConfig
+
+        path = Path(args.corpus)
+        if not path.exists():
+            print(c(f"No existe el corpus: {path}", "red")); return 1
+        messages = replaymod.parse_corpus(path.read_text())
+        if not messages:
+            print(c("El corpus no contiene mensajes ISO 8583 reconocibles.", "yellow"))
+            return 1
+        deduped = replaymod.dedupe(messages)
+        print(c(f"Corpus: {len(messages)} mensaje(s), {len(deduped)} tras dedupe "
+                "(mismo STAN+RRN).", "bold"))
+        rng = random.Random(args.seed) if args.seed is not None else random.Random()
+
+        if args.dry_run:
+            print(c("dry-run: no se envía nada.", "yellow"))
+            if args.freshen and deduped:
+                mti, fields = deduped[0]
+                after = replaymod.freshen(fields, rng=rng)
+                print(c(f"Freshen del primer mensaje ({mti}) — DE7/11/12/13/37:", "bold"))
+                for de in (7, 11, 12, 13, 37):
+                    if de not in fields:
+                        continue
+                    before_v, after_v = fields[de], after[de]
+                    before_s = (before_v.decode("ascii", "replace") if de == 37
+                               else to_hex(before_v))
+                    after_s = (after_v.decode("ascii", "replace") if de == 37
+                              else to_hex(after_v))
+                    print(f"  DE{de}: {before_s} → {after_s}")
+            return 0
+
+        proj = store.active_project()
+        variables = ({v.name: v.value for v in store.load_project_variables(proj)}
+                    if proj else {})
+        cfg = SwitchConfig.from_vars(lambda name: variables.get(name))
+        if not cfg.host or not cfg.port:
+            print(c("Falta switch_host/switch_port en las variables del proyecto "
+                    "activo (o usa --dry-run).", "red"))
+            return 1
+        results = replaymod.replay(cfg, messages, freshen=args.freshen, rng=rng)
+        for r in results:
+            color_name = "green" if r.rc in ("00", "0") else "yellow"
+            print(c(r.summary(), color_name))
+        return 0
+
+    if action == "scope":
+        from pathlib import Path
+        from .payments import replay as replaymod, scoping
+
+        path = Path(args.corpus)
+        if not path.exists():
+            print(c(f"No existe el corpus: {path}", "red")); return 1
+        messages = replaymod.parse_corpus(path.read_text())
+        if not messages:
+            print(c("El corpus no contiene mensajes ISO 8583 reconocibles.", "yellow"))
+            return 1
+        allow = set(args.allow) if args.allow else None
+        violations = scoping.check_scope(messages, allow=allow,
+                                         abort_on_live_pan=args.abort_on_live_pan)
+        if violations:
+            print(c(f"{len(violations)} violación(es) de alcance:", "red"))
+            for v in violations:
+                print(c(f"  {v}", "red"))
+            return 1
+        print(c("✓ en alcance (sin violaciones)", "green"))
+        return 0
+
+    return 1
 
 
 # ---------------------------------------------------------------------------
@@ -1248,10 +1470,15 @@ def cmd_bombercat(args) -> int:
         print(c("Emulando una TARJETA EMV para perfilar el terminal… acerca el "
                 "lector/POS (Ctrl-C para detener).", "yellow"))
         cid = getattr(args, "cid", "40")
+        profile = getattr(args, "profile", "qvsdc")
         print(c(f"Decisión de criptograma: cid={cid} ("
                 + {"40": "TC — aprueba offline, el cobro completa",
                    "80": "ARQC — el terminal intenta ir online",
                    "00": "AAC — declina"}.get(cid, cid) + ")", "grey"))
+        if profile == "msd":
+            print(c("Perfil: MSD (magstripe-sobre-NFC, Visa canned; --card/--ram "
+                    "ignorados)", "grey"))
+            card = None
 
         tap = None
         if getattr(args, "pcap", None):
@@ -1281,7 +1508,7 @@ def cmd_bombercat(args) -> int:
 
         try:
             bombercat.emv_emulate(tgt, card=card, from_ram=getattr(args, "ram", False),
-                                  cid=cid, timeout=None, on_line=_show)
+                                  cid=cid, timeout=None, on_line=_show, profile=profile)
         except KeyboardInterrupt:
             print("\ninterrumpido (STOP enviado).")
         finally:
@@ -1475,6 +1702,293 @@ def cmd_poc(args) -> int:
 # ---------------------------------------------------------------------------
 # Comandos: mutations (motor de mutaciones EMV + playbooks COMBO)
 # ---------------------------------------------------------------------------
+def cmd_relay_graph(args) -> int:
+    """Grafo de relay estilo Plexus (Fase P2 de `docs/salmg/plexus.md`):
+    `check` valida, `show` imprime la cadena + latencia, `run` ejecuta la cadena
+    offline (terminal `probe` → transforms → tarjeta `capture`) y traza los
+    intercambios. YAML vía `relaygraph.Graph.load` (requiere PyYAML)."""
+    from .core import relaygraph, relaychain
+    from .core.hexutil import to_hex
+
+    try:
+        graph = relaygraph.Graph.load(args.file)
+    except (OSError, relaygraph.GraphError) as exc:
+        print(c(f"no se pudo cargar el grafo: {exc}", "red"))
+        return 1
+
+    if args.action == "check":
+        problems = relaygraph.validate(graph)
+        if not problems:
+            print(c(f"✓ grafo válido: {graph.name}", "green"))
+            return 0
+        blocking = False
+        for p in problems:
+            col = "red" if p.blocking else "yellow"
+            print(c(f"  [{p.level}] {p.code}: {p.message}", col))
+            blocking = blocking or p.blocking
+        return 1 if blocking else 0
+
+    if args.action == "show":
+        nodes = relaygraph.chain(graph)
+        if not nodes:
+            print(c("sin cadena (grafo incompleto o inválido)", "yellow"))
+            return 1
+        print(c(f"Cadena de {graph.name}:", "bold"))
+        print("  " + c(" → ", "grey").join(
+            f"{c(n.name, 'cyan')}({n.id})" for n in nodes))
+        try:
+            lat = relaygraph.chain_latency(graph, nodes[0].id)
+            print(c(f"  latencia estimada: {lat} ms", "grey"))
+        except Exception:                                   # noqa: BLE001
+            pass
+        return 0
+
+    # run
+    try:
+        result = relaychain.run_graph(graph)
+    except relaychain.RelayError as exc:
+        print(c(f"no se puede ejecutar offline: {exc}", "red"))
+        return 1
+    print(c(f"Ejecutado: {graph.name}  "
+            f"({' → '.join(result.node_order)})", "bold"))
+    for ex in result.exchanges:
+        marks = f"  [{c('mutado:' + ','.join(ex.mutated_by), 'yellow')}]" if ex.mutated_by else ""
+        print(c(f"  → {to_hex(ex.command.to_bytes())}", "cyan"))
+        r = ex.response
+        print(c(f"  ← {to_hex(r.data)} {r.sw1:02X}{r.sw2:02X}", "grey") + marks)
+    for w in result.warnings:
+        print(c(f"  aviso: {w.code}: {w.message}", "yellow"))
+    for line in result.summary:
+        print(c(f"  {line}", "grey"))
+    return 0
+
+
+def _relay_identity_dir():
+    """Dónde vive la identidad TLS del relay remoto: en el proyecto activo
+    (`<proyecto>/relay/`) si lo hay, o en la config del usuario — la identidad
+    pertenece al engagement, como en atrium."""
+    from . import config
+    proj = store.active_project()
+    base = (proj.path if proj else config.config_home()) / "relay"
+    return config.ensure_dir(base)
+
+
+def cmd_relay(args) -> int:
+    """Relay MITM de contacto (Fase 1/3 de `docs/atrium/05-relay-mitm-y-hardware.md`).
+
+    `start`: el SO ve una tarjeta virtual (driver `vpcd` de vsmartcard) y EMVy la
+    sirve reenviando cada APDU al **lector PC/SC real** (o a una tarjeta **remota**
+    con `--remote <pairing>`), opcionalmente mutando (`--mutations COMBO`) y
+    grabando (`-R`). `status`: comprueba vpcd. `serve`: expone el lector real por
+    TLS para que otra máquina lo use. `pair`: gestiona/rota la identidad TLS.
+    Requiere vsmartcard/vpcd (ver `docs/HARDWARE.md`); el proxy remoto necesita el
+    extra `[relay]` (`cryptography`)."""
+    from .readers import vpcd
+
+    host = getattr(args, "host", "localhost")
+    port = getattr(args, "port", vpcd.DEFAULT_PORT)
+
+    def _trace(cmd: bytes, resp) -> None:
+        print(c(f"  → {cmd.hex().upper()}", "cyan"))
+        if resp is not None:
+            print(c(f"  ← {resp.hex().upper()}", "grey"))
+
+    # -- status: ¿vpcd accesible? ----------------------------------------------
+    if args.action == "status":
+        import socket
+        print(c("Relay vpcd — estado:", "bold"))
+        try:
+            with socket.create_connection((host, port), timeout=1.0):
+                print(c(f"  vpcd en {host}:{port}: ✓ accesible", "green"))
+        except OSError as exc:
+            print(c(f"  vpcd en {host}:{port}: ✗ no accesible ({exc.__class__.__name__})", "yellow"))
+            print(c("    ¿Está vsmartcard/vpcd cargado? (ver docs/HARDWARE.md)", "grey"))
+        try:
+            devices = registry.list_all_devices()
+            virt = [d for d in devices if any(k in d.name.lower()
+                                              for k in ("virtual", "vpcd", "vicc"))]
+            print(c(f"  lector virtual PC/SC: ✓ {virt[0].name}", "green") if virt
+                  else c("  lector virtual PC/SC: no detectado (aparece al cargar vpcd)", "grey"))
+        except Exception:                                   # noqa: BLE001
+            pass
+        return 0
+
+    # -- pair: gestiona la identidad TLS y emite un pairing string -------------
+    if args.action == "pair":
+        try:
+            from .readers import securelink
+        except Exception as exc:                            # noqa: BLE001
+            print(c(f"proxy remoto no disponible: {exc}", "red")); return 1
+        idir = _relay_identity_dir()
+        try:
+            if getattr(args, "rotate", False):
+                ident = securelink.rotate(idir)
+                print(c("Identidad rotada: los pairing strings anteriores quedan revocados.",
+                        "yellow"))
+            else:
+                ident = securelink.load_or_create(idir)
+            ps = securelink.pairing_string(ident, host, port)
+        except securelink.SecureLinkError as exc:
+            print(c(str(exc), "red")); return 1
+        print(c("Pairing string (compártelo con el extremo del terminal):", "bold"))
+        print(c(ps, "green"))
+        print(c(f"  identidad en {idir}", "grey"))
+        return 0
+
+    # -- serve: expone el lector real por TLS para una máquina remota ----------
+    if args.action == "serve":
+        try:
+            from .readers import securelink, remote
+        except Exception as exc:                            # noqa: BLE001
+            print(c(f"proxy remoto no disponible (instala emvyctl[relay]): {exc}", "red"))
+            return 1
+        idir = _relay_identity_dir()
+        try:
+            ident = securelink.load_or_create(idir)
+            ps = securelink.pairing_string(ident, host, port)
+        except securelink.SecureLinkError as exc:
+            print(c(str(exc), "red")); return 1
+        secure = getattr(args, "secure", False)
+        try:
+            with open_reader(args) as r:
+                send = _send_of(r)
+                print(c(f"Sirviendo el lector {r.device.name} en {host}:{port} (TLS). "
+                        "Ctrl-C para parar.", "bold"))
+                print(c("Pairing string para el extremo del terminal:", "bold"))
+                print(c(ps, "green"))
+                remote.serve(send, ident, host=host, port=port, secure=secure, on_event=_trace)
+        except KeyboardInterrupt:
+            print("\nserve detenido.")
+        except (securelink.SecureLinkError, remote.RemoteLinkError) as exc:
+            print(c(str(exc), "red")); return 1
+        except ReaderError as exc:
+            print(c(str(exc), "red")); return 1
+        return 0
+
+    # -- start: sirve la tarjeta virtual vpcd (tarjeta local o remota) ---------
+    config = None
+    if getattr(args, "mutations", None):
+        from .core import mutations
+        from .core.playbooks import get_playbook
+        pb = get_playbook(args.mutations)
+        if pb is None:
+            print(c(f"Playbook desconocido: {args.mutations}", "red")); return 1
+        config = mutations.MutationConfig.from_dict(pb)
+        print(c(f"Mutaciones activas: {args.mutations}", "yellow"))
+
+    remote_send = None
+    remote_pairing = getattr(args, "remote", None)
+    if remote_pairing:
+        try:
+            from .readers import remote as remotemod
+            remote_send = remotemod.connect(remote_pairing)
+        except Exception as exc:                            # noqa: BLE001
+            print(c(f"no se pudo conectar al proxy remoto: {exc}", "red")); return 1
+        print(c("Tarjeta REMOTA conectada (TLS, pin verificado).", "green"))
+
+    def _run_vpcd(send, atr, origen):
+        if config is not None:
+            from .core import mutations
+            send = mutations.mutating(send, config)
+        print(c(f"Relay vpcd en {host}:{port} — {origen}. "
+                "Usa el terminal. Ctrl-C para parar.", "bold"))
+        vpcd.serve(send, host=host, port=port, atr=atr, on_event=_trace)
+
+    try:
+        if remote_send is not None:
+            try:
+                _run_vpcd(remote_send, vpcd.DEFAULT_ATR, "tarjeta remota")
+            finally:
+                getattr(remote_send, "close", lambda: None)()
+        else:
+            with open_reader(args) as r:
+                atr = b""
+                if r.atr is not None:
+                    try:
+                        atr = r.atr()
+                    except Exception:                       # noqa: BLE001
+                        atr = b""
+                _run_vpcd(_send_of(r), atr or vpcd.DEFAULT_ATR,
+                          f"lector real: {r.device.name}")
+    except KeyboardInterrupt:
+        print("\nrelay detenido.")
+    except ReaderError as exc:
+        print(c(str(exc), "red")); return 1
+    except OSError as exc:
+        print(c(f"no se pudo conectar a vpcd en {host}:{port}: {exc}", "red"))
+        print(c("¿Está vsmartcard/vpcd cargado? (ver docs/HARDWARE.md)", "grey"))
+        return 1
+    return 0
+
+
+def cmd_agent(args) -> int:
+    """Agente LLM (opcional, `docs/atrium/06`): orquesta las herramientas de
+    EMVy (fingerprint/intel/mutaciones/poc/logs) con tool-calling sobre un
+    proveedor provider-agnostic (anthropic/openai/local). Offline-friendly: un
+    modelo local (Ollama/LM Studio) no necesita API key. Extra `[agent]` para
+    los SDKs de anthropic/openai."""
+    from .agent import agent as agentmod, tools as agenttools
+    from .agent.provider import AgentError, resolve_provider
+
+    try:
+        provider = resolve_provider(getattr(args, "provider", None),
+                                    getattr(args, "model", None),
+                                    getattr(args, "base_url", None))
+    except AgentError as exc:
+        print(c(str(exc), "red"))
+        print(c("Configura un proveedor: ANTHROPIC_API_KEY / OPENAI_API_KEY, o "
+                "EMVY_LLM_BASE_URL para un modelo local (Ollama/LM Studio).", "grey"))
+        return 1
+
+    # contexto: proyecto activo + captura opcional (--card)
+    capture = card = None
+    if getattr(args, "card", None):
+        from pathlib import Path
+        from .session.model import CardDump
+        from .payments import EmvCard
+        raw = Path(args.card).read_text()
+        try:
+            capture = CardDump.from_json(raw)
+            card = EmvCard.from_dump(capture)
+        except Exception:                                   # noqa: BLE001
+            card = EmvCard.from_bombercat_json(json.loads(raw))
+
+    ctx = agenttools.AgentContext(
+        project=store.active_project(),
+        capture=capture,
+        card=card,
+        send=None,
+        dry_run=not getattr(args, "no_dry_run", False),
+        allow_write=getattr(args, "allow_write", False),
+    )
+
+    task = getattr(args, "task", None)
+    if getattr(args, "task_file", None):
+        from pathlib import Path
+        task = Path(args.task_file).read_text().strip()
+
+    def _out(s: str) -> None:
+        # output_fn ya recibe tanto los resultados de tool ("[nombre] …") como
+        # el texto del asistente; coloreamos según la forma de la línea.
+        print(c(s, "cyan" if s.startswith("[") else "green"))
+
+    print(c(f"Agente EMVy — proveedor {provider.name} ({provider.model}). "
+            f"{'dry-run' if ctx.dry_run else 'ESCRITURA'}; "
+            f"{'allow-write' if ctx.allow_write else 'solo-lectura'}.", "bold"))
+    try:
+        agentmod.run_agent(
+            provider, ctx, task=task,
+            interactive=not getattr(args, "non_interactive", False),
+            max_steps=getattr(args, "max_steps", 40),
+            output_fn=_out,
+        )
+    except AgentError as exc:
+        print(c(str(exc), "red")); return 1
+    except KeyboardInterrupt:
+        print("\nagente interrumpido.")
+    return 0
+
+
 def cmd_mutations(args) -> int:
     """Motor de mutaciones EMV y playbooks COMBO: lista, detalle y ejecución
     offline (diff sobre una captura) o en vivo (flujo corto con el send
@@ -2007,7 +2521,46 @@ def build_parser() -> argparse.ArgumentParser:
     for alias in ("iso8583", "iso"):
         sp = sub.add_parser(alias, help="traduce un mensaje ISO 8583 crudo (SEND/RCV)")
         sp.add_argument("hex", help="mensaje ISO 8583 en hex ('-' = stdin)")
+        sp.add_argument("--dialect", help="traduce con el framing/spec de este dialecto "
+                                          "(ver 'emvy payments dialects')")
+        sp.add_argument("--detect", action="store_true",
+                        help="rankea los dialectos que mejor explican el mensaje "
+                             "(no traduce)")
         sp.set_defaults(func=cmd_iso8583)
+
+    # payments (capa host ISO 8583: dialectos, verify ARQC, replay, scoping)
+    sp = sub.add_parser("payments", help="dialectos ISO 8583, verify ARQC, replay de "
+                                         "corpus y scoping/masking de PAN")
+    paysub = sp.add_subparsers(dest="action", required=True)
+    paysub.add_parser("dialects", help="lista los dialectos ISO 8583 disponibles"
+                      ).set_defaults(func=cmd_payments)
+    q = paysub.add_parser("detect", help="rankea dialectos sobre un mensaje (hex)")
+    q.add_argument("hex", help="mensaje ISO 8583 en hex ('-' = stdin)")
+    q.set_defaults(func=cmd_payments)
+    q = paysub.add_parser("verify", help="verifica el ARQC de una captura contra una "
+                                         "IMK de laboratorio (EMV Book 2)")
+    q.add_argument("capture", nargs="?", help="captura JSON (CardDump o BomberCat)")
+    q.add_argument("--imk-file", help="fichero con la IMK en hex")
+    q.add_argument("--imk", help="IMK en hex (prefiere --imk-file o $HOST_IMK)")
+    q.add_argument("--psn", default="00", help="PAN Sequence Number (2 dígitos; por defecto 00)")
+    q.add_argument("--selftest", action="store_true",
+                   help="corre la autoprueba interna de emvcrypto (sin captura/IMK)")
+    q.set_defaults(func=cmd_payments)
+    q = paysub.add_parser("replay", help="reenvía un corpus ISO 8583 capturado contra "
+                                         "el switch del proyecto activo")
+    q.add_argument("corpus", help="fichero del corpus (lista JSON o un mensaje hex por línea)")
+    q.add_argument("--freshen", action="store_true",
+                   help="reescribe DE7/11/12/13/37 con base aleatoria fresca (DE55 y monto intactos)")
+    q.add_argument("--seed", type=int, help="semilla determinista para --freshen")
+    q.add_argument("--dry-run", action="store_true", help="no envía nada; muestra el plan")
+    q.set_defaults(func=cmd_payments)
+    q = paysub.add_parser("scope", help="valida un corpus contra el alcance acordado "
+                                        "(allow-list fail-closed + PAN de prueba)")
+    q.add_argument("corpus", help="fichero del corpus")
+    q.add_argument("--allow", nargs="+", help="PANs o BINs (6 dígitos) permitidos (fail-closed)")
+    q.add_argument("--abort-on-live-pan", action="store_true",
+                   help="marca cualquier PAN que no sea de una red de prueba conocida")
+    q.set_defaults(func=cmd_payments)
 
     # project
     sp = sub.add_parser("project", help="gestiona proyectos")
@@ -2163,6 +2716,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="decisión de criptograma de la tarjeta emulada: 40=TC aprueba "
                         "OFFLINE y el cobro completa (default), 80=ARQC el terminal intenta "
                         "ir online (el cobro se cuelga), 00=AAC declina")
+    q.add_argument("--profile", default="qvsdc", choices=["qvsdc", "msd"],
+                   help="perfil contactless: qvsdc (fast-path, default) o msd "
+                        "(magstripe-sobre-NFC, Visa canned; --card/--ram se ignoran)")
     q.set_defaults(func=cmd_bombercat)
     # --- puente al framework bombercat-tools (vendorizado) ---
     bsub.add_parser("setup", help="prepara bombercat-tools (venv del framework)").set_defaults(func=cmd_bombercat_bridge)
@@ -2217,6 +2773,67 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--file", help="captura JSON (CardDump) para modo offline")
     q.add_argument("--capture", help="nombre de captura del proyecto activo (modo offline)")
     q.set_defaults(func=cmd_mutations)
+
+    # relay-graph (grafo de relay estilo Plexus: terminal -> transforms -> tarjeta)
+    sp = sub.add_parser("relay-graph",
+                        help="grafo de relay (Plexus): valida/muestra/ejecuta una cadena YAML")
+    rgsub = sp.add_subparsers(dest="action", required=True)
+    q = rgsub.add_parser("check", help="valida un grafo (reglas de puerto/rol/canal)")
+    q.add_argument("file", help="grafo YAML")
+    q.set_defaults(func=cmd_relay_graph)
+    q = rgsub.add_parser("show", help="muestra la cadena + presupuesto de latencia")
+    q.add_argument("file", help="grafo YAML")
+    q.set_defaults(func=cmd_relay_graph)
+    q = rgsub.add_parser("run", help="ejecuta el grafo offline (probe->transforms->captura) y traza")
+    q.add_argument("file", help="grafo YAML")
+    q.set_defaults(func=cmd_relay_graph)
+
+    # relay (MITM de contacto vía vpcd: el SO ve una tarjeta virtual)
+    sp = sub.add_parser("relay",
+                        help="relay MITM de contacto vía vpcd (SO ve tarjeta virtual; "
+                             "requiere vsmartcard — ver docs/HARDWARE.md)")
+    relsub = sp.add_subparsers(dest="action", required=True)
+    q = relsub.add_parser("start", help="arranca el relay (foreground; Ctrl-C para parar)")
+    q.add_argument("--host", default="localhost", help="host de vpcd (default localhost)")
+    q.add_argument("--port", type=int, default=35963, help="puerto de vpcd (default 35963)")
+    q.add_argument("--mutations", help="playbook COMBO a aplicar en el path (p.ej. COMBO-A)")
+    q.add_argument("--remote", help="pairing string de un lector remoto (emvy1:…); usa esa "
+                                    "tarjeta en vez del lector local")
+    q.set_defaults(func=cmd_relay)
+    q = relsub.add_parser("status", help="comprueba vpcd + lector virtual PC/SC")
+    q.add_argument("--host", default="localhost")
+    q.add_argument("--port", type=int, default=35963)
+    q.set_defaults(func=cmd_relay)
+    q = relsub.add_parser("serve", help="expone el lector real por TLS para una máquina remota")
+    q.add_argument("--host", default="127.0.0.1", help="dirección de bind (default 127.0.0.1)")
+    q.add_argument("--port", type=int, default=7654, help="puerto TLS (default 7654)")
+    q.add_argument("--secure", action="store_true",
+                   help="permite bindear fuera de loopback (asumes el riesgo)")
+    q.set_defaults(func=cmd_relay)
+    q = relsub.add_parser("pair", help="gestiona/rota la identidad TLS y emite un pairing string")
+    q.add_argument("--host", default="127.0.0.1", help="dirección que anunciará el pairing")
+    q.add_argument("--port", type=int, default=7654)
+    q.add_argument("--rotate", action="store_true", help="rota el token (revoca los anteriores)")
+    q.set_defaults(func=cmd_relay)
+
+    # agent (agente LLM opcional: tool-calling sobre fingerprint/intel/mutaciones/poc)
+    sp = sub.add_parser("agent",
+                        help="agente LLM opcional (provider-agnostic; offline con modelo local)")
+    sp.add_argument("--task", help="tarea inicial (si no, modo interactivo)")
+    sp.add_argument("--task-file", help="lee la tarea de un fichero")
+    sp.add_argument("--non-interactive", action="store_true",
+                    help="no pide más turnos tras completar la tarea")
+    sp.add_argument("--provider", choices=["anthropic", "openai", "local"],
+                    help="fuerza el proveedor (si no, autodetección por env)")
+    sp.add_argument("--model", help="modelo a usar")
+    sp.add_argument("--base-url", help="URL del endpoint local (OpenAI-compatible)")
+    sp.add_argument("--card", help="captura (CardDump/JSON) como contexto de la tarjeta")
+    sp.add_argument("--allow-write", action="store_true",
+                    help="permite a las tools escribir (intel/poc); por defecto solo-lectura")
+    sp.add_argument("--no-dry-run", action="store_true",
+                    help="desactiva el dry-run de las tools que lo respetan")
+    sp.add_argument("--max-steps", type=int, default=40, help="tope de pasos del agente")
+    sp.set_defaults(func=cmd_agent)
 
     # log (sesiones APDU grabadas con -R/--record)
     sp = sub.add_parser("log", help="sesiones APDU grabadas: lista, visor, replay, conversión")
