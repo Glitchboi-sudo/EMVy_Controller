@@ -598,16 +598,38 @@ class MainWindow(QMainWindow):
                on_error=lambda m: self.notify.emit(f"APDU: {m}"))
 
     # -- fuzzing: magspoof / NDEF ------------------------------------------
-    def emit_magspoof(self, track1, track2) -> None:
+    def emit_magspoof(self, track1, track2, continuous: bool = False,
+                      on_done=None) -> None:
+        import threading
         from ..readers import bombercat
         devs = [d for d in registry.list_all_devices() if d.backend == "bombercat"]
         if not devs:
             self.notify.emit("No se detectó BomberCat.")
+            if on_done:
+                on_done()
             return
         self.console.banner("magspoof")
-        submit(self.pool, lambda: bombercat.magspoof_emit(devs[0], track1, track2),
+        self._mag_stop = threading.Event()
+        repeat = 0 if continuous else 1       # 0 = bucle hasta stop()
+        if continuous:
+            self.console.info("magspoof: continuo — pulsa Detener para parar.")
+
+        def _run(progress=None):
+            return bombercat.magspoof_emit(
+                devs[0], track1, track2, repeat=repeat,
+                stop=self._mag_stop.is_set,
+                on_emit=lambda i, r: progress and progress(f"swipe {i}: {r}"))
+
+        submit(self.pool, _run, want_progress=True,
+               on_line=lambda ln: self.console.info(f"magspoof: {ln}"),
                on_result=lambda out: self.console.info(f"magspoof: {out}"),
-               on_error=lambda m: self.notify.emit(f"magspoof: {m}"))
+               on_error=lambda m: self.notify.emit(f"magspoof: {m}"),
+               on_finished=(on_done or (lambda: None)))
+
+    def stop_magspoof(self) -> None:
+        ev = getattr(self, "_mag_stop", None)
+        if ev is not None:
+            ev.set()
 
     def _on_emu_line(self, line: str) -> None:
         """Línea de wire de emulación → consola cruda y, si la grabación pcap

@@ -3,7 +3,7 @@
 
 Interfaz delgada: resuelve el lector con `readers.registry`, toma el perfil de
 terminal del proyecto activo (o el por defecto) y delega en `core`/`session`.
-Para la interfaz interactiva rica usa `emvy tui`.
+Para una interfaz gráfica usa `emvy gui`; para integración con agentes, `emvy mcp`.
 """
 from __future__ import annotations
 
@@ -386,8 +386,18 @@ def cmd_fuzz_track(args) -> int:
         return 0
     if args.action == "send":
         tgt = _bombercat_target(args)
-        print(c(f"Enviando {t.id!r} por magspoof…", "yellow"))
-        out = bombercat.magspoof_emit(tgt, track1=t.track1, track2=t.track2)
+        repeat = 0 if getattr(args, "continuous", False) else getattr(args, "repeat", 1)
+        interval = getattr(args, "interval", 0.6)
+        suffix = " (continuo — Ctrl+C para detener)" if repeat <= 0 else ""
+        print(c(f"Enviando {t.id!r} por magspoof{suffix}…", "yellow"))
+        try:
+            out = bombercat.magspoof_emit(
+                tgt, track1=t.track1, track2=t.track2,
+                repeat=repeat, interval=interval,
+                on_emit=lambda i, r: print(c(f"  swipe {i}:", "grey"), r))
+        except KeyboardInterrupt:
+            print(c("\nmagspoof: detenido.", "bold"))
+            return 0
         print(c("magspoof:", "bold"), out)
         return 0
     return 1
@@ -1168,19 +1178,6 @@ def cmd_var(args) -> int:
 # ---------------------------------------------------------------------------
 # Comando: TUI
 # ---------------------------------------------------------------------------
-def cmd_tui(args) -> int:
-    try:
-        from .tui.app import run as run_tui
-    except ModuleNotFoundError as e:
-        if "textual" in str(e).lower() or e.name == "textual":
-            print(c("La TUI requiere Textual.", "red"))
-            print("Instálalo con:  uv pip install --python .venv textual")
-            print("Mientras tanto puedes usar la CLI o 'emvy shell'.")
-            return 1
-        raise
-    return run_tui()
-
-
 def cmd_gui(args) -> int:
     try:
         from .gui import launch
@@ -1408,7 +1405,18 @@ def cmd_bombercat(args) -> int:
         args.reader = f"serial:{args.port}" if getattr(args, "port", None) else "bombercat"
         return (cmd_dump if args.action == "dump" else cmd_analyze)(args)
     if args.action == "magspoof":
-        out = bombercat.magspoof_emit(tgt, track1=args.track1, track2=args.track2)
+        repeat = 0 if getattr(args, "continuous", False) else getattr(args, "repeat", 1)
+        interval = getattr(args, "interval", 0.6)
+        if repeat <= 0:
+            print(c("magspoof continuo — Ctrl+C para detener…", "yellow"))
+        try:
+            out = bombercat.magspoof_emit(
+                tgt, track1=args.track1, track2=args.track2,
+                repeat=repeat, interval=interval,
+                on_emit=lambda i, r: print(c(f"  swipe {i}:", "grey"), r))
+        except KeyboardInterrupt:
+            print(c("\nmagspoof: detenido.", "bold"))
+            return 0
         print(c("magspoof:", "bold"), out)
         return 0
     if args.action == "cmd":
@@ -2383,6 +2391,13 @@ def cmd_intel(args) -> int:
     return 1
 
 
+def cmd_mcp(args) -> int:
+    """Arranca el servidor MCP (Model Context Protocol) por stdio."""
+    from .integrations import mcp_server
+    mcp_server.run(transport=getattr(args, "transport", "stdio"))
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Parser
 # ---------------------------------------------------------------------------
@@ -2407,6 +2422,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("readers", help="lista lectores (todos los backends)").set_defaults(func=cmd_readers)
+
+    sp = sub.add_parser("mcp", help="arranca el servidor MCP (stdio) para clientes como Claude")
+    sp.add_argument("--transport", default="stdio", choices=["stdio"],
+                    help="transporte del servidor MCP (por ahora solo stdio)")
+    sp.set_defaults(func=cmd_mcp)
     sub.add_parser("atr", help="muestra e interpreta el ATR").set_defaults(func=cmd_atr)
 
     sp = sub.add_parser("discover", help="descubre aplicaciones EMV")
@@ -2468,6 +2488,13 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("id", help="ver 'fuzz track list'")
         q.add_argument("--pan"); q.add_argument("--name"); q.add_argument("--expiry")
         q.add_argument("--service-code")
+        if name == "send":
+            q.add_argument("--repeat", type=int, default=1,
+                           help="nº de swipes (<=0 = infinito hasta Ctrl+C)")
+            q.add_argument("--continuous", "-c", action="store_true",
+                           help="reemite en bucle hasta Ctrl+C")
+            q.add_argument("--interval", type=float, default=0.6,
+                           help="segundos entre swipes (def 0.6)")
         q.set_defaults(func=cmd_fuzz_track)
 
     cp = fsub.add_parser("card", help="registro EMV (escritura en tarjeta de prueba)")
@@ -2698,7 +2725,14 @@ def build_parser() -> argparse.ArgumentParser:
     q = bsub.add_parser("write", help="ESCRIBE en la tarjeta vía el firmware (¡la modifica!)")
     _add_write_ops(q.add_subparsers(dest="op", required=True), handler=cmd_bombercat_write)
     q = bsub.add_parser("magspoof", help="emula un swipe de banda magnética")
-    q.add_argument("--track1"); q.add_argument("--track2"); q.set_defaults(func=cmd_bombercat)
+    q.add_argument("--track1"); q.add_argument("--track2")
+    q.add_argument("--repeat", type=int, default=1,
+                   help="nº de swipes (<=0 = infinito hasta Ctrl+C)")
+    q.add_argument("--continuous", "-c", action="store_true",
+                   help="reemite en bucle hasta Ctrl+C (da tiempo a pasar la tarjeta)")
+    q.add_argument("--interval", type=float, default=0.6,
+                   help="segundos entre swipes (def 0.6)")
+    q.set_defaults(func=cmd_bombercat)
     q = bsub.add_parser("cmd", help="envía un comando de línea crudo")
     q.add_argument("text"); q.set_defaults(func=cmd_bombercat)
     bsub.add_parser("reboot", help="reinicia el MCU del BomberCat (REBOOT)").set_defaults(func=cmd_bombercat)
@@ -2892,7 +2926,6 @@ def build_parser() -> argparse.ArgumentParser:
                      ).set_defaults(func=cmd_intel)
 
     sub.add_parser("shell", help="shell interactivo").set_defaults(func=cmd_shell)
-    sub.add_parser("tui", help="interfaz TUI (Textual)").set_defaults(func=cmd_tui)
     sub.add_parser("gui", help="interfaz GUI de escritorio (PySide6/Qt)").set_defaults(func=cmd_gui)
     return p
 

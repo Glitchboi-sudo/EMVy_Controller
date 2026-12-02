@@ -491,23 +491,58 @@ def send_command(device, cmd: str, baud: int = BAUD_MAG, timeout: float = 3.0) -
 
 
 def magspoof_emit(device, track1: str | None = None, track2: str | None = None,
-                  baud: int = BAUD_MAG) -> str:
-    """Emula un swipe de banda magnética con el firmware magspoof.
+                  baud: int = BAUD_EMV, repeat: int = 1, interval: float = 0.6,
+                  stop=None, on_emit=None) -> str:
+    """Emula un swipe de banda magnética con el firmware EMVyBomberCat.
 
-    Selecciona modo banda (`mode_ms`) y envía las pistas. El firmware oficial
-    espera la(s) pista(s); mandamos Track1 y/o Track2 con centinelas estándar.
+    El firmware unificado dispara magspoof con un único comando de línea
+    `MAG:<track1>|<track2>` @115200 (ver firmware/EMVyBomberCat/modes_mag.ino,
+    handler en EMVyBomberCat.ino). `emvyMagPlay()` acepta las pistas con o sin
+    centinelas (`%..?` / `;..?`), así que las enviamos tal cual (añadiendo
+    centinelas estándar si faltan). Cualquiera de las dos pistas puede omitirse.
+
+    **Modo continuo**: cada `MAG:` reproduce UN swipe (la bobina no "sostiene" la
+    banda), así que para dar tiempo a acercar la cabeza del lector se reemite en
+    bucle. `repeat` = nº de swipes; `repeat<=0` repite indefinidamente hasta que
+    `stop()` devuelva True. `interval` = segundos de pausa entre swipes. `stop`
+    es un callable opcional (se consulta entre swipes, aborta en cuanto es True).
+    `on_emit(i, resp)` se llama tras cada swipe (i de base 1) — útil para la UI.
+    El puerto se abre UNA vez para todo el bucle. Devuelve la última respuesta.
+
+    Nota: esto NO habla el dialecto del firmware OFICIAL de Electronic Cats
+    (`mode_ms` + pista cruda @9600) — ese responde `-ERR unknown command` en el
+    EMVyBomberCat. Para operar imágenes oficiales usa bombercat-tools.
     """
+    t1 = ""
+    if track1:
+        t1 = track1 if track1.startswith("%") else f"%{track1}?"
+    t2 = ""
+    if track2:
+        t2 = track2 if track2.startswith(";") else f";{track2}?"
+    line = f"MAG:{t1}|{t2}"
     ser = _open_serial(_resolve_port(device), baud)
     try:
-        _writeline(ser, "mode_ms")
-        _readline(ser, time.monotonic() + 2)
-        payload = ""
-        if track1:
-            payload += track1 if track1.startswith("%") else f"%{track1}?"
-        if track2:
-            payload += track2 if track2.startswith(";") else f";{track2}?"
-        _writeline(ser, payload)
-        return _readline(ser, time.monotonic() + 3) or "OK"
+        _writeline(ser, "PING")
+        _wait_ping_ack(ser, time.monotonic() + 3)
+        last = "OK"
+        i = 0
+        while True:
+            if stop is not None and stop():
+                break
+            i += 1
+            _writeline(ser, line)
+            last = _readline(ser, time.monotonic() + 3) or "OK"
+            if on_emit is not None:
+                on_emit(i, last)
+            if repeat > 0 and i >= repeat:
+                break
+            # pausa cancelable: trocea el interval para reaccionar pronto a stop()
+            end = time.monotonic() + max(0.0, interval)
+            while time.monotonic() < end:
+                if stop is not None and stop():
+                    break
+                time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+        return last
     finally:
         ser.close()
 

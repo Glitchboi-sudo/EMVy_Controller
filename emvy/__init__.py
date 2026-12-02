@@ -7,8 +7,8 @@ Arquitectura por capas:
     emvy.readers   — capa de lectores (PC/SC, NFC, MSR) con `Transceiver`
     emvy.session   — captura/volcado de tarjeta sobre `send`
     emvy.project   — proyectos + variables de entorno (perfil terminal + libres)
-    emvy.tui       — interfaz TUI (Textual)
-    emvy.cli       — CLI para scripting
+    emvy.gui       — interfaz gráfica de escritorio (PySide6/Qt)
+    emvy.cli       — CLI para scripting (y servidor MCP)
 
 Uso rápido como librería:
 

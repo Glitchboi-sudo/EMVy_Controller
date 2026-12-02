@@ -53,12 +53,22 @@ class FuzzPanel(QWidget):
             self._track_tpl.addItem(t.title, t.id)
         self._track_tpl.currentIndexChanged.connect(self._gen_track)
         gen = QPushButton("Generar"); gen.clicked.connect(self._gen_track)
-        send = QPushButton("Enviar"); send.clicked.connect(self._send_track)
+        send = QPushButton("Enviar 1×"); send.clicked.connect(self._send_track)
+        send.setToolTip("Emite un único swipe.")
+        # Botón toggle: Lanzar (continuo) ⇄ Detener. Reemite el swipe en bucle
+        # para dar tiempo a acercar la tarjeta; vuelve a pulsarse para parar.
+        self._track_run = QPushButton("▶ Lanzar continuo")
+        self._track_run.setToolTip("Reemite el swipe en bucle hasta que pulses "
+                                   "Detener — da tiempo a acercar la tarjeta.")
+        self._track_run.clicked.connect(self._toggle_track_continuous)
+        self._track_running = False
         self._track1 = QLineEdit(); self._track1.setPlaceholderText("track1 (editable)")
         self._track2 = QLineEdit(); self._track2.setPlaceholderText("track2 (editable)")
         self._track_desc = _desc()
-        top = QHBoxLayout(); top.addWidget(self._track_tpl, 1); top.addWidget(gen); top.addWidget(send)
-        v = QVBoxLayout(box); v.addLayout(top); v.addWidget(self._track_desc)
+        top = QHBoxLayout(); top.addWidget(self._track_tpl, 1); top.addWidget(gen)
+        top.addWidget(send); top.addWidget(self._track_run)
+        v = QVBoxLayout(box); v.addLayout(top)
+        v.addWidget(self._track_desc)
         v.addWidget(self._track1); v.addWidget(self._track2)
         return box
 
@@ -70,13 +80,34 @@ class FuzzPanel(QWidget):
         self._track_desc.setText(t.description)
         self._track1.setText(t.track1 or ""); self._track2.setText(t.track2 or "")
 
-    def _send_track(self) -> None:
+    def _tracks(self):
         t1 = self._track1.text().strip() or None
         t2 = self._track2.text().strip() or None
         if not (t1 or t2):
             self.win.notify.emit("No hay track1/track2 que enviar.")
+            return None
+        return t1, t2
+
+    def _send_track(self) -> None:
+        tr = self._tracks()
+        if tr:
+            self.win.emit_magspoof(tr[0], tr[1])
+
+    def _toggle_track_continuous(self) -> None:
+        if self._track_running:            # pulsado como "Detener"
+            self.win.stop_magspoof()
+            self._set_track_running(False)
             return
-        self.win.emit_magspoof(t1, t2)
+        tr = self._tracks()
+        if not tr:
+            return
+        self._set_track_running(True)
+        self.win.emit_magspoof(tr[0], tr[1], continuous=True,
+                               on_done=lambda: self._set_track_running(False))
+
+    def _set_track_running(self, running: bool) -> None:
+        self._track_running = running
+        self._track_run.setText("■ Detener" if running else "▶ Lanzar continuo")
 
     # -- registro EMV ------------------------------------------------------
     def _emv_lane(self) -> QGroupBox:

@@ -3,8 +3,8 @@
 > **Qué es**: una suite **funcional** en Python para **pruebas de seguridad autorizadas
 > sobre tarjetas bancarias**. Controla múltiples lectores (chip EMV vía PC/SC, NFC/contactless
 > y banda magnética), organiza el trabajo en **proyectos**, gestiona **variables de entorno**
-> (perfil de terminal EMV + variables libres) y ofrece una **TUI rica** (Textual) más una
-> **CLI** para scripting.
+> (perfil de terminal EMV + variables libres) y ofrece una **GUI de escritorio** (PySide6/Qt) más una
+> **CLI** para scripting (y el servidor MCP).
 >
 > **Uso previsto**: pentest/laboratorio/CTF con tarjetas **propias o de laboratorio**. La
 > herramienta **lee y explora**; los valores de terminal son de laboratorio y no generan
@@ -88,11 +88,7 @@ emvy/
 │   ├── runner.py    make_context()/run_poc()/save_result() (+ evidencias)
 │   ├── http.py      PocHttp (urllib) con evidencia, solo-lectura y dry-run
 │   └── scaffold.py  plantilla para 'poc new'
-├── tui/         ── interfaz TUI (Textual)
-│   ├── app.py       EmvyApp: pestañas, estado de sesión, workers de hardware/PoC
-│   ├── screens/     dashboard, projects, variables, readers, explorer, tools(console+flags+iso8583+write), charges(Cobros), pocs, intercept, firmware(BomberCat), fuzz
-│   └── widgets/     tlvtree (árbol TLV), common (StatusBar), copyable (CopyableDataTable: Ctrl+C copia la fila)
-├── gui/         ── interfaz GUI de escritorio (PySide6/Qt) — frontend nativo alternativo a la TUI
+├── gui/         ── interfaz GUI de escritorio (PySide6/Qt) — frontend nativo
 │   ├── app.py       MainWindow: estado de sesión + orquestación de hardware por señales Qt; run_gui()
 │   ├── worker.py    submit()/Worker(QRunnable): operaciones de hardware fuera del hilo GUI, con progreso por señales (mantiene vivos los workers en `_ACTIVE` + `setAutoDelete(False)`: si no, el pool los auto-borra y las señales `result`/`error` en cola se pierden)
 │   └── panels/      dashboard, projects, variables, readers, explorer (árbol TLV + inspector: Identidad de
@@ -101,17 +97,17 @@ emvy/
 ├── cli.py       ── CLI (argparse) sobre todo lo anterior; main() aplica settings al arrancar
 ├── config.py    ── rutas XDG (datos/config); data_home() honra override de ajustes/EMVY_DATA_HOME; repo_root() = sys._MEIPASS al empaquetar (PyInstaller)
 ├── settings.py  ── PREFERENCIAS globales (tema/idioma/carpeta de datos) → <config>/settings.json; apply() empuja data_dir a config y idioma a i18n
-├── palettes.py  ── PALETAS de color con nombre (EMVy, Tokyo Night, Gruvbox, Nord, Catppuccin, Dracula, Solarized, Gruvbox Light) — un solo set de tokens viste GUI (QSS) y TUI (Theme)
+├── palettes.py  ── PALETAS de color con nombre (EMVy, Tokyo Night, Gruvbox, Nord, Catppuccin, Dracula, Solarized, Gruvbox Light) — un solo set de tokens viste la GUI (QSS)
 ├── i18n.py      ── i18n mínimo t(key): catálogos es/en/pt (fallback es→en→clave); despliegue INCREMENTAL (nav/pestañas/botones/Ajustes migrados)
 └── term.py      ── color ANSI para la CLI (presentación)
 ```
 
-**Ajustes globales / Preferencias** (`emvy/settings.py` + pestaña **Ajustes** en GUI y TUI): tema de color
-(paletas de `palettes.py`, aplicables **en vivo** — la GUI reconstruye el QSS, la TUI cambia el `Theme`
-registrado), **idioma** (es/en/pt vía `i18n.t`; se aplica del todo al reiniciar, en vivo las pestañas/nav) y
+**Ajustes globales / Preferencias** (`emvy/settings.py` + pestaña **Ajustes** en la GUI): tema de color
+(paletas de `palettes.py`, aplicables **en vivo** — la GUI reconstruye el QSS),
+**idioma** (es/en/pt vía `i18n.t`; se aplica del todo al reiniciar, en vivo las pestañas/nav) y
 **carpeta de datos** (redirige proyectos/capturas/variables a otra ruta — solo datos nuevos, no mueve los
 existentes; vía `config.set_data_home`). Persisten en `<config>/settings.json`; `settings.apply(load())` corre
-al arrancar CLI/GUI/TUI. Añadir un tema = una entrada en `palettes.PALETTES`; migrar más textos a i18n = usar
+al arrancar CLI/GUI. Añadir un tema = una entrada en `palettes.PALETTES`; migrar más textos a i18n = usar
 `i18n.t("clave")` y añadir la clave al catálogo. Las etiquetas de pestaña/nav usan **ids estables**
 (`_tab_specs`/`_NAV_GROUPS` por id) desacoplados del texto traducible.
 
@@ -124,6 +120,17 @@ appimagetool (`Dockerfile.appimage`, `build-appimage.sh` → `dist/EMVy_Controll
 (`emvy.__version__`=0.6.0, `__release__`="BETA") se muestra en el título de la ventana y en Inicio.
 
 `emvyctl.py` (raíz) es un shim → `emvy.cli:main`. Entry point: `emvyctl = "emvy.cli:main"`.
+
+**Servidor MCP** (`emvy/integrations/mcp_server.py`, extra `[mcp]`=`mcp>=1.2,<2`): expone la suite
+a clientes MCP (Claude Code/Desktop, …) por **stdio** con `emvy mcp` (`cmd_mcp` en `cli.py`). Usa
+**FastMCP** (SDK oficial, API v1). Dos clases de herramienta: (1) **estructuradas** que llaman
+directo al núcleo y devuelven JSON — `list_readers`, `card_atr/discover/select/getdata/apdu/dump/
+analyze`, `card_write` (ESCRITURA), `project_list/new/use`, `var_list/set/del`, `captures_list/
+capture_read`, `fuzz_list/fuzz_card_write`, `iso8583_translate`, `bombercat_info/magspoof/reboot`;
+(2) **catch-all** `emvy_run(args)` que ejecuta CUALQUIER comando del CLI `emvyctl` in-process
+capturando stdout/stderr/exit_code (cubre gp/payments/poc/intel/fingerprint/log/mutations/…).
+Es IO en el borde (el núcleo sigue puro); respeta el proyecto activo para el perfil de terminal.
+Registro: `claude mcp add emvy -- emvyctl mcp` (o el comando del cliente MCP que corresponda).
 
 ### La abstracción clave: `Transceiver`
 `Transceiver = Callable[[APDU | bytes], Response]`. **Toda** la lógica EMV de `core.emv` recibe
@@ -170,7 +177,7 @@ el perfil por defecto desde `core.emv.default_terminal_profile()`.
 
 ## 3. Lectores y hardware
 
-`readers.registry` es el **único punto** que usan CLI y TUI:
+`readers.registry` es el **único punto** que usan CLI y GUI:
 - `available_backends() -> {backend: bool}`
 - `list_all_devices() -> [DeviceInfo]` (une PC/SC+NFC+MSR, salta los no disponibles)
 - `open_device(DeviceInfo, *, protocol, timeout) -> OpenReader`
@@ -196,7 +203,7 @@ lsusb | grep -i reader                   # verifica el lector (p.ej. Alcor AU954
 ```
 
 **`pcscd.socket` se gestiona solo** (`emvy/integrations/pcscd.py`): `emvy.cli.main()` lo activa al
-arrancar (CLI o TUI, cualquier comando) y lo apaga al salir — **solo si fue él quien lo activó** (si
+arrancar (CLI o GUI, cualquier comando) y lo apaga al salir — **solo si fue él quien lo activó** (si
 ya estaba activo por otra razón, no lo toca al salir). Usa `systemctl start/stop` directo (sin
 `sudo`): en sistemas con polkit, un usuario de sesión activa suele poder gestionar esta unidad sin
 contraseña; si no es el caso, falla en silencio y no rompe nada — arráncalo a mano como antes
@@ -209,9 +216,9 @@ contraseña; si no es el caso, falla en silencio y no rompe nada — arráncalo 
 - **Python 3.10+** (probado en 3.14). Entorno con `uv`.
 ```sh
 uv venv .venv
-uv pip install --python .venv -e '.[dev,tui]'   # + [nfc] y/o [msr] según hardware
+uv pip install --python .venv -e '.[dev,gui]'   # + [nfc] y/o [msr] según hardware
 ```
-Dependencias por grupo (`pyproject.toml`): runtime `pyscard`; extras `tui=textual`,
+Dependencias por grupo (`pyproject.toml`): runtime `pyscard`; extras
 `gui=PySide6`, `nfc=nfcpy`, `msr=pyserial+evdev`, `dev=pytest`.
 
 ---
@@ -223,14 +230,14 @@ Dependencias por grupo (`pyproject.toml`): runtime `pyscard`; extras `tui=textua
 uv pip install --python .venv 'emvyctl[gui]'   # o: PySide6
 ./emvyctl.py gui      # o: emvy gui
 ```
-Frontend **nativo** alternativo a la TUI (para quien prefiere ventana de escritorio). Reutiliza el
-mismo núcleo puro; `emvy/gui/`. **Paridad de pestañas con la TUI**: **Inicio** (estado + proyectos
+Frontend **nativo** de escritorio. Reutiliza el
+mismo núcleo puro; `emvy/gui/`. **Pestañas**: **Inicio** (estado + proyectos
 recientes + acciones rápidas), **Proyectos**, **Variables** (+perfiles), **Lectores**, **Explorador**
 (capturar → árbol TLV con inspector: copiar hex/ASCII, asignar a variable, guardar captura, más
 **Identidad de tarjeta** [hash + veces vista] e **Intel** [tabla del proyecto + recomendaciones]),
 **Herramientas** (sub-tabs Flags · ISO 8583 · Sesiones [visor/replay de `<proyecto>/sessions/`] · **Escritura**: UX **guiada por intención** —una barra de
 **canal seguro** (keyset + C-ENC) compartida arriba, con hint que dice si se autenticará sola; luego dos
-pestañas (GUI `QTabWidget`, TUI `TabbedContent`) + un log común abajo—: **«Personalizar»** (amistoso, por
+pestañas (`QTabWidget`) + un log común abajo—: **«Personalizar»** (amistoso, por
 defecto) con **preset** (Visa/Mastercard/Amex de prueba / Personalizado) que rellena PAN/caducidad/titular/
 cód.servicio, **vista previa en vivo** del registro EMV (resumen PAN/Cad/Titular + Track2 + hex, via
 `cardfuzz.personalize_record`), y botones «Datos de prueba», «Copiar hex», «Editar en Avanzado→» (lleva el
@@ -268,8 +275,8 @@ resultado/traza vuelve por señales Qt. Verificable headless con `QT_QPA_PLATFOR
 `QWidget.grab()` (ver `tests/test_gui.py`). **Navegación por barra lateral** (`MainWindow._build_sidebar`):
 un `QListWidget#nav` agrupado (SESIÓN/TARJETA/OPERACIONES/HARDWARE) con iconos SVG conduce un `QTabWidget`
 con la barra de pestañas oculta (`self.tabs` sigue siendo la API; `_nav_to_tab` mapea fila→pestaña) — más
-limpio que 11 pestañas arriba. La pestaña **PoC** es ahora un **IDE integrado** (`panels/poc.py`, paridad
-con la TUI): explorador de `pocs/*.py`, editor de código con **resaltado Python** (`_PyHighlighter`), crear
+limpio que 11 pestañas arriba. La pestaña **PoC** es ahora un **IDE integrado** (`panels/poc.py`):
+explorador de `pocs/*.py`, editor de código con **resaltado Python** (`_PyHighlighter`), crear
 desde plantilla, Guardar/Eliminar, y **Ejecutar al vuelo** eligiendo la fuente de la tarjeta (sesión o
 captura guardada) con dry-run/allow-write (`run_poc(capture_name=…)`), panel de referencia de `ctx` y salida.
 
@@ -284,8 +291,8 @@ Mutaciones —vista previa de playbooks COMBO sobre el dump activo—)
 para no apilar todo — los widgets/IDs no cambian. **Iconografía SVG** (estilo Lucide, sin emojis) vía
 `emvy/gui/icons.py::icon(name, color, size)` (renderiza SVG inline → `QIcon` con `QtSvg`, sin ficheros):
 iconos en las 11 pestañas principales (`MainWindow._apply_tab_icons`) y en los CTAs (Emular/Detener/Reboot,
-accesos rápidos de Inicio). En la **TUI** el "siguiente paso" del Inicio es también un **botón de acción**
-(`#dash-next-btn` → `build_model().next_action`) además del atajo de teclado.
+accesos rápidos de Inicio). El "siguiente paso" del Inicio es también un **botón de acción**
+(`build_model().next_action`).
 
 **Gotcha Linux (SIGSEGV al arrancar)**: PySide6 trae su **propio** Qt; si el sistema fuerza plugins de
 tema/estilo de plataforma (`QT_QPA_PLATFORMTHEME=kde|gtk3`, `QT_STYLE_OVERRIDE=…`) compilados contra
@@ -295,92 +302,12 @@ vacía `QT_QPA_PLATFORMTHEME`, quita `QT_STYLE_OVERRIDE`, usa el estilo **Fusion
 Opt-out: `EMVY_GUI_KEEP_QT_ENV=1`. Si el compositor Wayland aún da problemas, forzar
 `QT_QPA_PLATFORM=xcb` (usa XWayland).
 
-### TUI (interfaz principal)
-```sh
-./emvyctl.py tui      # o: emvy tui
-```
-Pestañas: **Inicio** (centro de operaciones: estado proyecto · lector · tarjeta · captura, siguiente
-acción sugerida, **proyectos recientes** clicables — incluye engagements —, crear proyecto inline y
-**acciones rápidas**; `dashboard.build_model()` es puro/testeable) · **Proyectos** (crear/activar/borrar)
-· **Variables** (CRUD perfil terminal + libres; **perfiles preconfigurados** —kiosk sin CVM, POS
-atendido, contacto genérico, ATM— aplicables en un paso) · **Lectores** (descubrir/conectar) · **Explorador**
-(layout de **dos paneles**: a la izquierda el **árbol TLV** (panel bordeado, ocupa la mayor parte); a la
-derecha un **inspector** (`VerticalScroll`) que agrupa las acciones contextuales en secciones —NODO
-SELECCIONADO (detalle tag/valor/ascii + copiar hex/ASCII/tag=val), ASIGNAR A VARIABLE, GUARDAR CAPTURA,
-más IDENTIDAD DE TARJETA (hash SHA-256 estable + "vista N veces" leyendo `<proyecto>/intel.db`) e INTEL
-(tabla `CopyableDataTable` de tarjetas del proyecto + botón Recomendaciones → modal top-5 ATRIUM)—;
-barra de acciones arriba y consola en vivo colapsable al pie. Solo dos botones de captura, agrupados
-aparte de Analizar/Limpiar: **Capturar tarjeta** —siempre
-`mode="auto"`: prueba EMV y si no hay apps cae solo a NFC genérico, sin pedir de antemano qué tipo de
-tarjeta es— y **Dump crudo**, que se adapta al **backend del lector conectado** (`reader_device.backend`):
-con BomberCat usa `mode="nfc"` (se salta el barrido ciego READ RECORD/GET DATA — cientos de intercambios
-EMV-específicos que además hacen perder el campo NFC, de rango milimétrico, a mitad de barrido — y va
-directo a NDEF Type 4 + AIDs); con lectores de contacto (más estables) hace el barrido crudo completo.
-Si la captura por BomberCat vuelve vacía, avisa que probablemente se perdió el contacto a media lectura
-en vez de mostrar un "0 apps" mudo. Al capturar, si el tag es **NFC Forum Type 4** con NDEF, sus
-registros decodificados (Texto/URI) aparecen en un subárbol "NDEF (interesante)"
-(`core.rawscan.read_type4_ndef` + `core.ndef`); **Dump crudo** también puede mostrar contenido como app
-`RAW` (`core.rawscan`); **Analizar** añade un subárbol de seguridad AIP/CVM/ODA + hallazgos;
-**guardar la captura en el proyecto** con un nombre; y al seleccionar un nodo,
-copiar su valor **en hex o ASCII** al portapapeles o **asignarlo a una variable** del proyecto
-—terminal o libre, hex o ASCII—, con la codificación correcta según el tag; y un `Collapsible`
-**"Consola en vivo (APDU + transporte del lector)"** (`ConsoleScreen`, colapsado por defecto) con envío
-manual de un APDU + **dos niveles de traza en vivo**: (1) **APDU** —cada intercambio de CUALQUIER
-pestaña (captura, PoC, escritura…) parseado con su status word, vía el `on_event` de
-`registry.open_device()` (`ConsoleScreen.live_log()`)— y (2) **transporte** —la línea cruda por debajo
-del APDU vía `on_wire`: hoy las líneas serie del BomberCat (`PING`/`WAIT`/`READY:`/`ERR:NOCARD`/
-`APDU:<hex>`/`RESP:<hex>`/`# debug`), con estilo ⇢/⇠ distinto (`ConsoleScreen.wire_log()`)— más banners
-de conexión/desconexión. Así se ve **literalmente qué manda y qué responde** el hardware: el handshake,
-la detección de tarjeta (clave para depurar lecturas NFC inestables) y el framing. Para lectores sin
-capa de transporte propia (PC/SC, NFC) el `TraceEvent` de APDU ya es el comando que mandan al chip
-—incluido GET RESPONSE/Le-retry—, así que no emiten `on_wire`. Vive en el Explorador y no en Consola
-porque es justo ahí donde se está capturando) ·
-**Consola** (agrupa en sub-pestañas: **Flags** sobre la última captura · **ISO 8583** constructor +
-traducción + envío TCP · **Escritura** en tarjeta · **Sesiones** —graba con `-R` o desde las UI—:
-lista las sesiones del `<proyecto>/sessions/`, Ver abre un modal con el APDU printer, Reproducir
-reenvía los comandos a la tarjeta conectada [regresión]) · **Cobros** (flujo de switch de primer nivel: crear cobro → sign-on 0800 → 0200 con
-F55/ARQC → seguir F39 → reverso; config por variables del proyecto; evidencia en `<proy>/transactions/`)
-· **PoC** · **Intercept** (MITM: reglas que reescriben tag/valor y fuerzan SW; al activarse todo el
-tráfico de la sesión pasa por ellas) · **BomberCat** (gestiona y **flashea firmware**: lista 📦 release (bombercat-tools) + ⬇ descargados de
-**fuentes alternas** (GitHub `owner/repo` o URL `.uf2` → agregar/descargar/limpiar) + 🛠 tu firmware
-compilado; **compila** los sketches de `firmware/` con arduino-cli (Compilar / Compilar y subir);
-lista dispositivos y prepara el venv) · **Fuzzing** (plantillas para probar terminales/POS reales —
-banda magnética mutada vía magspoof + registro EMV mutado para escribir en tarjeta de prueba—,
-editables antes de disparar; ver §9.1 — más el **carril Mutaciones**: selector de playbooks COMBO-A…E con
-vista previa del diff sobre la captura activa, vía `core.mutations.preview_dump`). La barra principal es `TabbedContent#main-tabs`; `ToolsScreen`
-(`#screen-tools`) hospeda las sub-herramientas (ids `#screen-flags/-iso8583/-write/-sessions`; `#screen-console`
-vive ahora en el Explorador). Atajos: `p v l e b o i m u` (pestañas; `e`=Explorador —incluye la
-consola APDU—, `m`=BomberCat, `u`=Fuzzing) y `f 8 w s` (Consola → Flags/ISO/Escritura/Sesiones), `r` refrescar,
-`q` salir, **`?` abre el modal de Ayuda** (`HelpScreen`, `screens/help.py`) con todos los atajos
-agrupados + el flujo de pentest sugerido. El **footer** solo muestra los esenciales (`q`/`?`/`r`); el
-resto de bindings están activos pero `show=False` (antes se desbordaba con 14). Las operaciones de
-hardware/red/subprocess corren en hilos (`@work(thread=True)`) para no congelar la UI.
-
-**Tema visual profesional** (compartido GUI+TUI): paleta oscura "slate/OLED + run green" — fondo pizarra
+**Tema visual profesional**: paleta oscura "slate/OLED + run green" — fondo pizarra
 `#0F172A`, paneles `#1B2336`, acento verde `#22C55E`, texto `#F8FAFC`, aviso ámbar, error rojo; tipografía
 sans moderna (IBM Plex Sans/Inter/…) + monoespaciada (JetBrains Mono/…). La **GUI** lo aplica vía un QSS
 global (`emvy/gui/theme.py::apply_theme(app)`, llamado en `run_gui`) que estiliza todos los widgets
 (pestañas, botones, inputs, tablas, group boxes, dock, scrollbars…); botones CTA con `setProperty("accent",
-True)`. La **TUI** registra un `textual.theme.Theme` (`EMVY_THEME` en `tui/app.py`, `self.theme="emvy"` en
-`on_mount`) que recolorea los tokens `$primary/$accent/$panel/$surface…`. Verificable con capturas headless
-(GUI: `QWidget.grab()`; TUI: `App.save_screenshot()` SVG → `rsvg-convert` PNG).
-
-**Sistema visual compartido** (CSS en `EmvyApp.CSS`): clases `.title` (título de pantalla, subrayado
-acento), `.subtitle` (descripción tenue), `.section` (etiqueta de sección), `.actions` (barra de
-botones compacta) y `.row` (input+botones). Todas las pantallas las usan para verse coherentes;
-Explorador/Inicio/Fuzzing/Lectores/Proyectos/Variables además llevan subtítulo + barra de acciones y
-paneles bordeados (`border: round $primary`, foco en `$accent`).
-
-**Copiar al portapapeles (toda la TUI)**: `Ctrl+C` copia, y **no** sale (para salir: `q`). En widgets
-de texto (`Static`/`Label`/`RichLog`/`Input` — paneles del dashboard, consola en vivo, ISO 8583, flags,
-ATR…) funciona la **selección de texto nativa de Textual**: arrastra con el ratón para seleccionar y
-`Ctrl+C` copia (OSC 52; requiere terminal con OSC 52 habilitado). `Tree` y `DataTable` no soportan esa
-selección (su render por líneas no expone texto extraíble, de ahí `ALLOW_SELECT=False`), así que ofrecen
-copia **explícita** del elemento resaltado: el **árbol del Explorador** copia el valor del nodo resaltado
-(`ExplorerScreen.action_copy_node`) y toda `DataTable` es una `CopyableDataTable` que copia la fila
-resaltada (`emvy/tui/widgets/copyable.py`). Ambas ceden (`SkipAction`) al `Ctrl+C` estándar cuando hay
-una selección de texto activa. `App.copy_to_clipboard()` (Textual) hace el trabajo — vía OSC 52, funciona
-también por SSH.
+True)`. Verificable con capturas headless (`QWidget.grab()`).
 
 ### CLI (scripting)
 ```sh
@@ -398,8 +325,8 @@ también por SSH.
 ./emvyctl.py dump --mode emv                # solo EMV; no cae a crudo aunque no halle apps
 ./emvyctl.py dump --save captura1           # guardar como captura en el proyecto activo
 ./emvyctl.py dump --save cap1 --project lab # guardar en OTRO proyecto (nombre o ruta)
-# Elegir dónde: TUI → Proyectos (campo 'ruta' para proyecto XDG o en ruta), Explorador
-# (destino: proyecto activo / otro proyecto / archivo). CLI: dump -o <ruta> · --project <n|ruta>
+# Elegir dónde: GUI → Explorador (destino: proyecto activo / otro proyecto / archivo).
+# CLI: dump -o <ruta> · --project <n|ruta>
 ./emvyctl.py getdata 9F36                    # un GET DATA
 ./emvyctl.py write record 1 1 <hex>          # ESCRIBE: UPDATE RECORD (sfi rec hex) — modifica la tarjeta
 ./emvyctl.py write data 9F36 <hex>           # PUT DATA · write binary <offset> <hex> [--sfi N] · write append <sfi> <hex>
@@ -471,16 +398,13 @@ with registry.open_device(dev) as r:
   `@dataclass(frozen=True)`. Para "modificar" usa `dataclasses.replace` y **devuelve** una copia; no
   mutes en sitio.
 - **Efectos en los bordes**: el IO de hardware vive en `readers/`; el de disco en `project/store` y
-  `session`; la presentación (color/Textual) en `term.py`/`tui/`. No metas `print`/color en `core/`.
+  `session`; la presentación (color ANSI) en `term.py`, la GUI en `gui/`. No metas `print`/color en `core/`.
 - **Reutiliza**: antes de escribir, busca en `core.hexutil`, `core.tlv`, `core.apdu`, `env`. P.ej.
   serializa TLV con `tlv.encode` (no reconstruyas bytes a mano).
 - **Estilo**: PEP 8, type hints, `snake_case`/`PascalCase`/`UPPER_CASE`, f-strings, `pathlib`,
   docstrings en funciones públicas. Comentarios y docstrings en **español** (consistencia). Los **textos de
   usuario** están en español por defecto pero migrando a **i18n** (`i18n.t("clave")`, catálogos es/en/pt): al
   tocar una superficie, envuelve sus cadenas con `t()` y añade la clave al catálogo (despliegue incremental).
-- **Textual**: no nombres métodos de widget como `_render`/`render` (colisionan con la API interna);
-  usa nombres propios (`_render_hits`, `show_dump`…). El hardware va en `@work(thread=True)` +
-  `call_from_thread` para actualizar la UI.
 
 ---
 
@@ -494,7 +418,7 @@ with registry.open_device(dev) as r:
 - `tests/test_mutations.py` — motor de mutaciones (round-trip config, 7 modos TLV, on_ins, inyecciones, `mutating()` sobre fake card, los 5 COMBO).
 - `tests/test_sessionlog.py` / `test_apduprint.py` / `test_recorder.py` — sesiones (split/hexlog round-trip/cryptograms/replay) y el APDU printer.
 - `tests/test_fingerprint.py` / `test_intel.py` / `test_inteldb.py` — hash estable (mismo dump ⇒ mismo hash, volátil excluido), recomendador y SQLite en proyecto tmp.
-- `tests/test_tui_sessions.py` / `test_gui_sessions.py` / `test_explorer_intel.py` — smokes UI de las piezas ATRIUM.
+- `tests/test_gui_sessions.py` / `test_explorer_intel.py` — smokes UI de las piezas ATRIUM.
 - `tests/test_core.py` — TLV parse/encode roundtrip, DOL, APDU, `make_transceiver` (61/6C), ATR,
   AID, track, búsqueda de flags.
 - `tests/test_emv_flow.py` — discover/select/GPO/AFL, PDOL desde perfil, cardholder, inmutabilidad,
@@ -507,7 +431,7 @@ with registry.open_device(dev) as r:
 **Al cambiar algo con superficie de ejecución**, además de los tests:
 - núcleo/flujo → añade/ajusta un test con `fakecard`;
 - serie/BomberCat → usa `tests/fakeserial.py` (emula el firmware: PING/WAIT/APDU/JSON);
-- TUI → prueba de humo headless con `App.run_test()` (Textual Pilot);
+- GUI → prueba de humo headless con `QT_QPA_PLATFORM=offscreen` + `QWidget.grab()`;
 - hardware real (solo PC/SC disponible aquí): `pcscd` activo + `./emvyctl.py readers/atr/info/dump`.
 
 ---
@@ -533,7 +457,7 @@ Integración por USB serie (`emvy/readers/bombercat.py`), cuatro modos según el
   no espera tarjeta): la detección de tarjeta (`WAIT`) es **perezosa**, en el primer APDU (p.ej. al
   capturar), así "Conectar" no falla con `ERR:NOCARD` cuando aún no hay tarjeta puesta. Si el APDU
   devuelve `ERR` (tarjeta retirada), se re-detecta en el siguiente. **Captura lean en contactless**:
-  al capturar por BomberCat (GUI/TUI), la captura usa flujo EMV **mínimo** (`brute/sweep/get_data=False`
+  al capturar por BomberCat (GUI), la captura usa flujo EMV **mínimo** (`brute/sweep/get_data=False`
   → PPSE→SELECT→GPO→AFL, ~15 APDUs) en vez del barrido exhaustivo (bruteforce de ~40 AIDs + barrido
   ciego de registros/GET DATA = cientos de APDUs): sobre NFC de rango milimétrico sostenido a mano, un
   barrido largo pierde la tarjeta a media lectura → `ERR:TXFAIL`. Los lectores de contacto (estables)
@@ -592,7 +516,7 @@ Integración por USB serie (`emvy/readers/bombercat.py`), cuatro modos según el
   `setContent()` sirve los bytes crudos (para un hex sin `addRecord`, `updateHeaderFlags()` es no-op →
   el payload malformado se presenta tal cual). Backend: `bombercat.ndef_emulate(device, ndef_hex,
   timeout=None, on_line=..., stop=...)` (manda `STOP` cuando `stop()` es True o vence `timeout`).
-  UI: pestaña **Fuzzing** (TUI/GUI) con botones **Detener** y **Reboot**; el log colorea RX/TX/MSG-SENT.
+  UI: pestaña **Fuzzing** (GUI) con botones **Detener** y **Reboot**; el log colorea RX/TX/MSG-SENT.
   Emulación EMV **como tag NDEF** no aplica aquí; para perfilar terminales EMV ver el punto siguiente.
 - **Emulación de TARJETA EMV (perfilar/fuzzear terminales)** — firmware `EMVyBomberCat`, comando
   `EMUEMV`: reusa el mismo motor pumped (`gEmuMode=1`) pero, en vez de la máquina T4T, responde el flujo
@@ -640,7 +564,7 @@ Integración por USB serie (`emvy/readers/bombercat.py`), cuatro modos según el
 **Firmware**: el passthrough vive en `firmware/bombercat_emv_reader/` y en el firmware unificado
 `firmware/EMVyBomberCat/` (helper `hexDecode` + dispatch en `handleSerialCmd`; AP WiFi `EMVyBomberCat`
 clave `bombercat`, panel web con branding "parte de EMVy Controller"). Es **aditivo** (no altera
-SCAN/HTTP). Compila con `arduino-cli` (`./build.sh`, o desde la TUI — pestaña **BomberCat**, ver
+SCAN/HTTP). Compila con `arduino-cli` (`./build.sh`, o desde la GUI — pestaña **BomberCat**, ver
 §12); **sube por picotool** (`arduino-cli upload` / `build.sh upload`, **no** por `.uf2`; el flasheo
 `.uf2` de bombercat-tools es solo para las imágenes **oficiales** prebuilt). Luego validar con
 `emvy -r bombercat discover` o `emvy bombercat dump`.
@@ -678,7 +602,7 @@ tarjeta fuera de lo normal. Genera **plantillas** (base + mutaciones) de:
 
 Las plantillas aceptan overrides (`pan`/`name`/`expiry`/`service_code` para
 banda/EMV; `url`/`text` para NDEF) y el valor generado es **editable antes de
-disparar** ("en caliente"), tanto en la TUI (pestaña **Fuzzing**, atajo `u`,
+disparar** ("en caliente"), tanto en la GUI (pestaña **Fuzzing**,
 tres carriles) como copiando/editando el hex en la CLI.
 
 CLI: `emvy fuzz track list|show <id>|send <id> [--port] [--pan] [--name]
@@ -725,11 +649,11 @@ def run(ctx):
 proyecto/switch**, configurables por variables (switch_host, switch_port, switch_tls, tpdu,
 terminal_id, merchant_id, mcc, currency, country, amount…): `iso8583-signon` (0800), `iso8583-purchase`
 (0200→0210 con F55/ARQC real, respeta dry-run) e `iso8583-reversal` (0400→0410). Se materializan con
-`emvy poc new <id> --template <nombre>` (o `poc templates` para listarlas; Select en la TUI). Usan
+`emvy poc new <id> --template <nombre>` (o `poc templates` para listarlas; Select en la GUI). Usan
 `payments.switch`. `poc run --card` acepta tanto un CardDump como un JSON de BomberCat.
 
 CLI: `emvy poc new <id> [--template <t>]` · `emvy poc templates` · `emvy poc list` · `emvy poc run <id>
-[--card cap.json] [--var k=v] [--dry-run] [--allow-write]` · `emvy poc runs|show`. También en la TUI (pestaña **PoC**, atajo `o`):
+[--card cap.json] [--var k=v] [--dry-run] [--allow-write]` · `emvy poc runs|show`. También en la GUI (pestaña **PoC**):
 **ejecutar** eligiendo la fuente de la tarjeta (sesión / captura guardada / **lector en vivo** /
 ninguna), con **dry-run** y **allow-write**; y un **IDE integrado** para crear/editar/eliminar los
 `<proyecto>/pocs/*.py` (editor Python + panel de referencia con la API de `ctx`, las variables del
@@ -746,11 +670,11 @@ engagement viven en `engagements/<cliente>/pocs/` (ver §13), **no** en el core.
 `store.open_project_path()/create_project_at()` lo gestionan. Prioridad del activo:
 `EMVY_PROJECT` > `active_path` > nombre XDG.
 
-**Descubrimiento de engagements**: `emvy project list` (y la pestaña Proyectos de la TUI) además de
+**Descubrimiento de engagements**: `emvy project list` (y la pestaña Proyectos de la GUI) además de
 los XDG muestran los proyectos en ruta encontrados bajo las **raíces de engagements**
 (`config.engagements_dirs()`: `<repo>/engagements`, `./engagements`, y las de `EMVY_ENGAGEMENTS`,
 separadas por `os.pathsep`). Así un engagement en `engagements/<cliente>/` aparece en la lista sin
-tener que activarlo antes; se activa por ruta (`set_active_path`) y no se borra desde la TUI.
+tener que activarlo antes; se activa por ruta (`set_active_path`) y no se borra desde la GUI.
 `store.list_path_projects()` implementa la búsqueda.
 
 ---
@@ -811,8 +735,8 @@ inicializa con `submodules: recursive`.
   grupos `dialout`/`plugdev`, Linux; la variante GUI eleva con `pkexec`). `_env()` fija
   `BOMBERCAT_AUTO_FLASH=never` para que `tags`/`readers` no cuelguen en un prompt de auto-flash
   invisible al invocarse por subprocess. CLI `emvy bombercat setup-env`; botón "Permisos USB"/
-  "Configurar permisos USB" en el panel BomberCat (TUI/GUI).
-  Para la **TUI** (que no hereda stdout) hay variantes que **capturan**: `fw_list_names()` (parsea la
+  "Configurar permisos USB" en el panel BomberCat (GUI).
+  Para la **GUI** (que no hereda stdout) hay variantes que **capturan**: `fw_list_names()` (parsea la
   tabla de `flash --list`), `flash_capture()`, `devices_text()`, `status_text()` — las usa la pestaña
   **BomberCat**. Ruta configurable con `EMVY_BOMBERCAT_TOOLS`.
 - **Fuentes alternas** (`emvy/integrations/firmware_sources.py`): agrega fuentes GitHub (`owner/repo`,
@@ -823,7 +747,7 @@ inicializa con `submodules: recursive`.
   `upload_sketch()`. **Importante**: el FQBN `bombercat` sube por **picotool**
   (`bombercat.upload.tool=picotool` en `boards.txt`, reset a 1200-bps + carga directa del
   `.elf`/`.bin`), confirmado compilando de verdad (`arduino-cli compile` no genera `.uf2` para esta
-  placa). El botón **"Compilar y subir (picotool)"** de la TUI usa `upload_sketch()`, **no** el
+  placa). El botón **"Compilar y subir (picotool)"** de la GUI usa `upload_sketch()`, **no** el
   flasher `.uf2` de bombercat-tools (ese es solo para las imágenes oficiales prebuilt).
   **Validado en hardware real** (2026-09-05, BomberCat genuino): compila limpio (152 823 bytes);
   `arduino-cli upload`/picotool falla en Linux sin una **regla udev** para `idVendor=2e8a` ("try sudo
