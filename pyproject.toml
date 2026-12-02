@@ -22,6 +22,7 @@ msr = ["pyserial>=3.5", "evdev>=1.6"]
 gp = ["pycryptodome>=3.19"]   # GlobalPlatform SCP02/SCP03 (3DES/AES/CMAC)
 bombercat = ["pyserial>=3.5"]
 relay = ["paho-mqtt>=1.6", "cryptography>=42"]  # MQTT (relay NFCGate) + TLS pareado (proxy remoto)
+dialects = ["pyyaml>=6"]   # dialectos ISO 8583 (postilion/base24/…) en payments/dialects
 mcp = ["mcp>=1.2,<2"]  # servidor MCP (Model Context Protocol) por stdio — `emvy mcp` (API FastMCP v1)
 agent = ["anthropic>=0.40", "openai>=1.0"]  # agente LLM (opcional); el backend 'local' no necesita ninguno
 dev = ["pytest>=7.0"]

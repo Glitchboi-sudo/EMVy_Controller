@@ -64,7 +64,14 @@ jobs:
           - **`EMVy_Controller-*-beta-x86_64.AppImage`** — GUI lista para usar (chip PC/SC +
             BomberCat). `chmod +x` y ejecutar. Necesita `pcscd`/`ccid` en el sistema para
             lectores de chip (ver el README).
-          - **`*.whl` / `*.tar.gz`** — paquete Python (`pip install`) con CLI + TUI + librería.
+          - **`*.whl` / `*.tar.gz`** — paquete Python (`pip install`) con CLI + librería
+            (y el servidor MCP opcional, `emvy mcp`).
+
+          ### Descarga (Cardputer Zero — portátil)
+
+          - **`emvy-zero_*_arm64.deb`** — EMVy Controller para el **M5Stack Cardputer Zero**
+            (Debian 13 arm64). Instala con `sudo apt install ./emvy-zero_*_arm64.deb`;
+            aparece en el launcher como «EMVy Controller». No incluye el servidor MCP.
 
           ### Uso responsable
 
@@ -83,3 +90,51 @@ jobs:
               --notes "$NOTES" \
               --prerelease
           fi
+
+  build-cardputer:
+    name: Construir y publicar (Cardputer Zero · arm64)
+    runs-on: ubuntu-24.04-arm
+    needs: build-and-release        # la release ya existe: este job solo sube el .deb
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolver el tag y la versión del paquete
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "deb=${TAG#v}" >> "$GITHUB_OUTPUT"   # dpkg version: sin la 'v' inicial
+
+      - name: Dependencias de compilación (LVGL/C++ + dpkg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ ninja-build dpkg-dev binutils python3
+          python3 -m pip install --upgrade "cmake>=3.31"   # el UI pide cmake moderno
+
+      - name: Compilar la UI LVGL (arm64 nativo)
+        working-directory: ports/cardputer-zero/ui
+        run: |
+          cmake -S . -B build -G Ninja
+          ninja -C build -j2
+
+      - name: Construir el .deb
+        working-directory: ports/cardputer-zero
+        env:
+          VERSION: ${{ steps.ver.outputs.deb }}
+          ARCH: arm64
+          SRC_EMVY: ${{ github.workspace }}/emvy
+          UI_BIN: ${{ github.workspace }}/ports/cardputer-zero/ui/build/emvy-zero-ui
+          SUP: ${{ github.workspace }}/ports/cardputer-zero/supervisor/emvyd.py
+          OUT: ${{ github.workspace }}/emvy-zero_${{ steps.ver.outputs.deb }}_arm64.deb
+        run: bash packaging/build-deb.sh
+
+      - name: Publicar el .deb en la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ steps.ver.outputs.tag }}" \
+               "emvy-zero_${{ steps.ver.outputs.deb }}_arm64.deb" --clobber

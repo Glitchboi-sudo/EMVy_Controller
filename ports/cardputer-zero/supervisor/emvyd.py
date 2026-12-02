@@ -206,6 +206,7 @@ class Supervisor:
         self.clock = threading.Lock()
         self.port_lock = threading.Lock()        # dueño del puerto: una op a la vez
         self.emu_stop: threading.Event | None = None
+        self.mag_stop: threading.Event | None = None   # magspoof continuo cancelable
         self._stop = threading.Event()
         self._last_capture = None
         self._cards: list[dict] = []              # tarjetas guardadas en RAM (dump + label)
@@ -618,19 +619,45 @@ class Supervisor:
             return {"event": "error", "text": "plantilla no encontrada", "intent": "fuzz.track.send"}
         if not self.port_lock.acquire(blocking=False):
             return self._busy("fuzz.track.send")
+        # Modo continuo: reemite el swipe en bucle hasta `fuzz.track.stop`, para
+        # dar tiempo a acercar la tarjeta al lector (igual que GUI/CLI).
+        continuous = bool(p.get("continuous"))
+        repeat = 0 if continuous else int(p.get("repeat", 1))
+        interval = float(p.get("interval", 0.6))
+        stop_ev = threading.Event()
+        self.mag_stop = stop_ev
 
         def run():
             try:
                 d = self._device()
-                bombercat.magspoof_emit(d, track1=t.track1, track2=t.track2)
-                self.broadcast({"event": "fuzz.result", "ok": True, "text": f"magspoof enviado: {t.id}"})
+                if continuous:
+                    self.broadcast({"event": "fuzz.result", "ok": True,
+                                    "text": f"magspoof continuo: {t.id} (Detener para parar)"})
+                bombercat.magspoof_emit(
+                    d, track1=t.track1, track2=t.track2,
+                    repeat=repeat, interval=interval, stop=stop_ev.is_set,
+                    on_emit=lambda i, r: self.broadcast(
+                        {"event": "fuzz.progress", "text": f"swipe {i}: {r}"}))
+                if not continuous:
+                    self.broadcast({"event": "fuzz.result", "ok": True,
+                                    "text": f"magspoof enviado: {t.id}"})
+                else:
+                    self.broadcast({"event": "fuzz.result", "ok": True,
+                                    "text": f"magspoof detenido: {t.id}"})
             except Exception as e:
                 self.broadcast({"event": "fuzz.result", "ok": False, "text": str(e)})
             finally:
+                self.mag_stop = None
                 self.port_lock.release()
 
         threading.Thread(target=run, daemon=True).start()
         return None
+
+    def fuzz_track_stop(self) -> dict:
+        if self.mag_stop:
+            self.mag_stop.set()
+            return {"event": "notice", "text": "deteniendo magspoof…"}
+        return {"event": "notice", "text": "no hay magspoof activo"}
 
     def fuzz_ndef_emit(self, p: dict):
         tmpls = cardfuzz.ndef_templates(**_overrides(p, ("url", "text")))
@@ -742,6 +769,8 @@ class Supervisor:
             return self.fuzz_list("ndef")
         if it == "fuzz.track.send":
             return self.fuzz_track_send(msg)
+        if it == "fuzz.track.stop":
+            return self.fuzz_track_stop()
         if it == "fuzz.ndef.emit":
             return self.fuzz_ndef_emit(msg)
         if it == "fuzz.emv.write":

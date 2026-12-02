@@ -55,9 +55,12 @@ install -m 0644 "$PKGDIR/emvy-zero.png" "$ROOT/usr/share/APPLaunch/share/images/
 # --- supervisor ---
 install -m 0644 "$SUP" "$ROOT/usr/lib/emvy-zero/supervisor/emvyd.py"
 
-# --- paquete emvy vendorizado (sin __pycache__ ni tests) ---
+# --- paquete emvy vendorizado (sin __pycache__, tests ni MCP) ---
+# El Zero no expone el servidor MCP (es para clientes de escritorio/agentes): se
+# excluye de la imagen para no cargar la dependencia opcional ni superficie extra.
 cp -a "$SRC_EMVY" "$ROOT/usr/lib/emvy-zero/site/emvy"
 find "$ROOT/usr/lib/emvy-zero/site" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+rm -f "$ROOT/usr/lib/emvy-zero/site/emvy/integrations/mcp_server.py"
 chmod -R go-w "$ROOT/usr/lib/emvy-zero/site"
 
 # --- bytecode (arranque frío más rápido; archivos de solo-lectura) ---

@@ -83,7 +83,8 @@ escritura/fuzz (vía `core.pcap.PcapTap.wrap`) y los APDUs de emulación `EMU:RX
 | intent | params | efecto |
 |---|---|---|
 | `fuzz.track.list` | — | responde `fuzz.list` (plantillas de banda) |
-| `fuzz.track.send` | `id`, `pan?`,`name?`,`expiry?`,`service_code?` | magspoof; responde `fuzz.result` |
+| `fuzz.track.send` | `id`, `pan?`,`name?`,`expiry?`,`service_code?`, `continuous?`,`repeat?`,`interval?` | magspoof; con `continuous:true` reemite en bucle (stream `fuzz.progress`) hasta `fuzz.track.stop`; responde `fuzz.result` |
+| `fuzz.track.stop` | — | detiene el magspoof continuo |
 | `fuzz.emv.list` | — | responde `fuzz.list` (registros EMV mutados) |
 | `fuzz.emv.write` | `id`, `sfi`, `record`, `pan?`,`name?`,`expiry?` | UPDATE RECORD del registro mutado; `fuzz.result` |
 | `fuzz.ndef.list` | — | responde `fuzz.list` (plantillas NDEF) |
@@ -113,6 +114,7 @@ escritura/fuzz (vía `core.pcap.PcapTap.wrap`) y los APDUs de emulación `EMU:RX
 | `scan` | `result` | resultado de `card.scan_ram` |
 | `fuzz.list` | `kind` (`track`\|`emv`\|`ndef`), `items[]` (`{id,title,description,preview?}`) | lista de plantillas |
 | `fuzz.result` | `ok`,`text`,`detail?` | resultado de un disparo de fuzz |
+| `fuzz.progress` | `text` | progreso de un magspoof continuo (un swipe entregado) |
 | `notice` | `text` | aviso informativo |
 | `error` | `text`,`intent?` | intent inválido / fallo |
 
