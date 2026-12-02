@@ -5,7 +5,25 @@ Todas las versiones notables de EMVy Controller. El formato sigue, a grandes ras
 la API y los formatos pueden cambiar entre versiones menores.
 
 ## [Unreleased]
+
+## [0.7.0-beta] — 2026-12-02
+### Eliminado
+- **Interfaz TUI (Textual)** discontinuada: se retira el paquete `emvy/tui`, el comando
+  `emvy tui` y el extra `tui`. El producto queda con **GUI** (escritorio) + **CLI**
+  (scripting y servidor MCP).
+### Cambiado
+- La **CLI** pasa a ser sobre todo la superficie de scripting y del **servidor MCP**
+  (`emvy mcp`). CI instala `.[dev,gp,bombercat,dialects]`; nuevo extra `dialects` (PyYAML).
 ### Añadido
+- **magspoof continuo**: reemite el swipe en bucle (CLI `--continuous/--repeat/--interval`,
+  GUI botón **Lanzar/Detener**) para dar tiempo a acercar la tarjeta. Corrige además el
+  dialecto del firmware EMVyBomberCat (`MAG:<t1>|<t2>` @115200; antes usaba el del firmware
+  oficial `mode_ms`@9600 → `-ERR`).
+- **Release automático del Cardputer Zero**: el workflow de release construye y publica el
+  `.deb` arm64 (EMVy Zero) junto al AppImage de Linux y el paquete Python.
+- **EMVy Zero** al día con lo nuevo (sin MCP): magspoof continuo en el supervisor `emvyd`
+  (`fuzz.track.send continuous/repeat/interval` + `fuzz.track.stop` + `fuzz.progress`); el
+  `.deb` excluye `emvy/integrations/mcp_server.py`.
 - **`emvy bombercat probe-card`**: lee una tarjeta EMV real con el flujo de un terminal de
   pago (SELECT PPSE → SELECT AID → GPO con el PDOL **dinámico** anunciado por la tarjeta →
   READ RECORD del AFL) y vuelca las respuestas crudas (PPSE/FCI/GPO/registros). Es la
