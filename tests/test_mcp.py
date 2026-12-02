@@ -12,10 +12,12 @@ import pytest
 
 from emvy.readers.types import DeviceInfo, OpenReader
 
-mcp_server = pytest.importorskip(
-    "emvy.integrations.mcp_server",
-    reason="el extra [mcp] no está instalado",
-)
+# Guarda contra el módulo que realmente puede faltar (`mcp`): pytest>=8.2 re-lanza
+# un ModuleNotFoundError si no coincide con el módulo pedido, así que importorskip
+# sobre 'emvy.integrations.mcp_server' NO basta (rompería la colección en CI).
+pytest.importorskip("mcp", reason="el extra [mcp] no está instalado")
+
+from emvy.integrations import mcp_server  # noqa: E402  (tras importorskip)
 
 import fakecard  # noqa: E402  (tras importorskip)
 
