@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=EMVy Controller
+Exec=/usr/share/APPLaunch/bin/emvy-zero
+Icon=share/images/emvy-zero.png
+Terminal=false
+Type=Application

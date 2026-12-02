@@ -1,0 +1,4 @@
+# artefactos de build de la UI (LVGL se baja por FetchContent en el primer configure)
+ui/build/
+# paquetes generados
+*.deb

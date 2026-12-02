@@ -1,0 +1,12 @@
+Package: emvy-zero
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: EMVy Controller <jarek.armengol@dicofra.com.mx>
+Section: misc
+Priority: optional
+Depends: python3 (>= 3.13), python3 (<< 3.14), python3-serial, libc6, libstdc++6
+Description: EMVy Controller — suite portátil de pruebas EMV para Cardputer Zero
+ Port portátil de EMVy Controller al M5Stack Cardputer Zero. UI LVGL nativa
+ (fbdev + teclado) sobre un supervisor Python que controla un BomberCat por USB:
+ capturar/explorar tarjetas, emular EMV/NDEF y fuzzing de terminales. Para
+ pruebas de seguridad autorizadas con tarjetas propias o de laboratorio.
