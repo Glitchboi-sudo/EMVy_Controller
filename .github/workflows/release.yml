@@ -136,5 +136,5 @@ jobs:
       - name: Publicar el .deb en la release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ steps.ver.outputs.tag }}" \
-               "emvy-zero_${{ steps.ver.outputs.deb }}_arm64.deb" --clobber
+        run: |
+          gh release upload "${{ steps.ver.outputs.tag }}" "emvy-zero_${{ steps.ver.outputs.deb }}_arm64.deb" --clobber
